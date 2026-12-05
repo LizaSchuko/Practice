@@ -1,31 +1,57 @@
-from pathlib import Path
 
 import streamlit as st
 
 
-LOGO_PATH = Path(__file__).resolve().parents[1] / "assets" / "logo.svg"
-
-
-def render_sidebar(workspace_pages, analytics_pages):
-    st.logo(
-        str(LOGO_PATH),
-        size="large"
-    )
-
+def render_sidebar(
+    workspace_pages,
+    analytics_pages,
+    account_pages,
+    user
+):
     with st.sidebar:
-        st.subheader("MergeFlow")
+
+        st.page_link(
+            workspace_pages[0],
+            label="**MergeFlow**",
+            help="Return to the overview"
+        )
+
         st.caption("Engineering intelligence")
 
-        st.divider()
+        with st.container(gap="small"):
+            st.caption("WORKSPACE")
 
-        st.caption("WORKSPACE")
+            for page in workspace_pages:
+                st.page_link(page)
 
-        for page in workspace_pages:
-            st.page_link(page)
+        st.space("medium")
 
-        st.divider()
+        with st.container(gap="small"):
+            st.caption("ANALYTICS")
 
-        st.caption("ANALYTICS")
+            for page in analytics_pages:
+                st.page_link(page)
 
-        for page in analytics_pages:
-            st.page_link(page)
+        st.space("medium")
+
+        with st.container(gap="small"):
+            st.caption("ACCOUNT")
+
+            if user is None:
+                st.markdown(
+                    ":material/person: **Guest**"
+                )
+
+                st.caption(
+                    "Create an account to save "
+                    "your analysis history."
+                )
+
+            else:
+                st.markdown(
+                    f":material/account_circle: "
+                    f"**{user['username']}**"
+                )
+
+                for page in account_pages:
+                    st.page_link(page)
