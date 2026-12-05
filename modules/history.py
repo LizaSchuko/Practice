@@ -15,10 +15,11 @@ def save_analysis(
     filename,
     content,
     result,
-    project_name="My workspace"
+    project_name="My workspace",
+    *,
+    project_id=None
 ):
     with get_session() as session:
-
         user = session.get(
             User,
             user_id,
@@ -28,24 +29,36 @@ def save_analysis(
         if user is None:
             raise ValueError("User not found.")
 
-        project = session.scalar(
-            select(Project)
-            .where(
-                Project.user_id == user_id,
-                Project.name == project_name
-            )
-            .order_by(Project.id)
-            .limit(1)
-        )
-
-        if project is None:
-            project = Project(
-                user_id=user_id,
-                name=project_name
+        if project_id is not None:
+            project = session.scalar(
+                select(Project).where(
+                    Project.id == project_id,
+                    Project.user_id == user_id
+                )
             )
 
-            session.add(project)
-            session.flush()
+            if project is None:
+                raise ValueError("Project not found.")
+
+        else:
+            project = session.scalar(
+                select(Project)
+                .where(
+                    Project.user_id == user_id,
+                    Project.name == project_name
+                )
+                .order_by(Project.id)
+                .limit(1)
+            )
+
+            if project is None:
+                project = Project(
+                    user_id=user_id,
+                    name=project_name
+                )
+
+                session.add(project)
+                session.flush()
 
         dataset = Dataset(
             project_id=project.id,
@@ -71,14 +84,14 @@ def save_analysis(
         return analysis_id
 
 
-def get_analysis_history(user_id):
+def get_analysis_history(user_id, project_id=None):
     with get_session() as session:
-
         statement = (
             select(
                 Analysis.id,
                 Analysis.created_at,
                 Dataset.filename,
+                Project.id.label("project_id"),
                 Project.name.label("project_name")
             )
             .select_from(Analysis)
@@ -90,28 +103,28 @@ def get_analysis_history(user_id):
                 Project,
                 Dataset.project_id == Project.id
             )
-            .where(
-                Project.user_id == user_id
+            .where(Project.user_id == user_id)
+        )
+
+        if project_id is not None:
+            statement = statement.where(
+                Project.id == project_id
             )
-            .order_by(
-                Analysis.created_at.desc(),
-                Analysis.id.desc()
-            )
+
+        statement = statement.order_by(
+            Analysis.created_at.desc(),
+            Analysis.id.desc()
         )
 
         rows = session.execute(
             statement
         ).mappings().all()
 
-        return [
-            dict(row)
-            for row in rows
-        ]
+        return [dict(row) for row in rows]
 
 
 def get_saved_analysis(user_id, analysis_id):
     with get_session() as session:
-
         statement = (
             select(
                 Analysis.id,
@@ -119,6 +132,7 @@ def get_saved_analysis(user_id, analysis_id):
                 Analysis.created_at,
                 Dataset.filename,
                 Dataset.content,
+                Project.id.label("project_id"),
                 Project.name.label("project_name")
             )
             .select_from(Analysis)

@@ -12,6 +12,7 @@ from modules.data_loader import (
 )
 from modules.dataset_summary import analyze_dataset
 from modules.history import save_analysis
+from modules.projects import get_projects
 
 
 SAMPLE_DATASET_PATH = (
@@ -21,8 +22,70 @@ SAMPLE_DATASET_PATH = (
 )
 
 
-def save_current_analysis(user, loaded, current):
+def render_project_selector(user):
+    if user is None:
+        return None
 
+    try:
+        projects = get_projects(user["id"])
+
+    except SQLAlchemyError:
+        st.error("Unable to load projects.")
+        return None
+
+    project_names = {
+        project["id"]: project["name"]
+        for project in projects
+    }
+
+    options = [None] + list(project_names)
+
+    active_project = st.session_state.get(
+        "active_project_id"
+    )
+
+    if active_project not in options:
+        active_project = None
+
+    with st.container(border=True):
+        st.subheader("Project workspace")
+
+        project_id = st.selectbox(
+            "Save next analysis to",
+            options=options,
+            index=options.index(active_project),
+            format_func=lambda value: (
+                project_names[value]
+                if value is not None
+                else "My workspace (default)"
+            ),
+            key="analysis_project_widget"
+        )
+
+        st.caption(
+            "Changing the project does not move "
+            "previously saved analyses."
+        )
+
+        st.page_link(
+            "views/projects.py",
+            label="Manage projects",
+            icon=":material/folder:"
+        )
+
+    st.session_state[
+        "active_project_id"
+    ] = project_id
+
+    return project_id
+
+
+def save_current_analysis(
+    user,
+    loaded,
+    current,
+    project_id
+):
     if current["saved_id"] is not None:
         return True
 
@@ -31,7 +94,8 @@ def save_current_analysis(user, loaded, current):
             user_id=user["id"],
             filename=loaded["name"],
             content=loaded["data"],
-            result=current["result"]
+            result=current["result"],
+            project_id=project_id
         )
 
         current["saved_id"] = analysis_id
@@ -40,29 +104,21 @@ def save_current_analysis(user, loaded, current):
         return True
 
     except (SQLAlchemyError, ValueError) as error:
-
         original_error = getattr(
             error,
             "orig",
             None
         )
 
-        error_code = getattr(
-            original_error,
-            "sqlstate",
-            None
-        )
-
         current["save_error"] = (
-            error_code
+            getattr(original_error, "sqlstate", None)
             or type(error).__name__
         )
 
         return False
 
 
-def run_analysis(loaded, user):
-
+def run_analysis(loaded, user, project_id):
     result = analyze_dataset(
         loaded["data"]
     )
@@ -72,35 +128,43 @@ def run_analysis(loaded, user):
         "saved_id": None
     }
 
-    st.session_state["current_analysis"] = current
+    st.session_state[
+        "current_analysis"
+    ] = current
 
     if user is not None:
         save_current_analysis(
             user,
             loaded,
-            current
+            current,
+            project_id
         )
 
 
-def load_and_analyze(filename, dataset, user):
-
+def load_and_analyze(
+    filename,
+    dataset,
+    user,
+    project_id
+):
     loaded = {
         "name": filename,
         "data": dataset
     }
 
-    st.session_state["loaded_dataset"] = loaded
+    st.session_state[
+        "loaded_dataset"
+    ] = loaded
 
     run_analysis(
         loaded,
-        user
+        user,
+        project_id
     )
 
 
-def render_data_source(user):
-
+def render_data_source(user, project_id):
     with st.container(border=True):
-
         st.subheader("Data source")
 
         source = st.segmented_control(
@@ -115,7 +179,6 @@ def render_data_source(user):
         )
 
         if source == "Upload JSON":
-
             uploaded_file = st.file_uploader(
                 "Upload your dataset",
                 type=["json"],
@@ -129,7 +192,6 @@ def render_data_source(user):
                 disabled=uploaded_file is None,
                 width="stretch"
             ):
-
                 try:
                     dataset = parse_dataset_bytes(
                         uploaded_file.getvalue()
@@ -138,7 +200,8 @@ def render_data_source(user):
                     load_and_analyze(
                         uploaded_file.name,
                         dataset,
-                        user
+                        user,
+                        project_id
                     )
 
                 except ValueError as error:
@@ -147,7 +210,6 @@ def render_data_source(user):
                     )
 
         elif source == "Use sample dataset":
-
             st.caption(
                 "Explore MergeFlow using the "
                 "bundled GitLab dataset."
@@ -159,7 +221,6 @@ def render_data_source(user):
                 icon=":material/play_arrow:",
                 width="stretch"
             ):
-
                 try:
                     dataset = read_dataset_file(
                         SAMPLE_DATASET_PATH
@@ -168,7 +229,8 @@ def render_data_source(user):
                     load_and_analyze(
                         SAMPLE_DATASET_PATH.name,
                         dataset,
-                        user
+                        user,
+                        project_id
                     )
 
                 except (OSError, ValueError) as error:
@@ -178,12 +240,10 @@ def render_data_source(user):
 
 
 def render_dataset_overview(loaded):
-
     dataset = loaded["data"]
     merge_requests = dataset["merge_requests"]
 
     with st.container(border=True):
-
         st.subheader("Dataset overview")
 
         st.caption(
@@ -210,7 +270,7 @@ def render_dataset_overview(loaded):
         projects = dataset.get("projects")
 
         grid.metric(
-            "Projects",
+            "GitLab projects",
             len(projects)
             if isinstance(projects, list)
             else "—",
@@ -218,14 +278,10 @@ def render_dataset_overview(loaded):
         )
 
         with st.expander("Dataset structure"):
-            st.write(
-                list(dataset.keys())
-            )
+            st.write(list(dataset.keys()))
 
         with st.expander("Preview JSON"):
-            st.json(
-                merge_requests[:3]
-            )
+            st.json(merge_requests[:3])
 
         st.page_link(
             "views/merge_requests.py",
@@ -237,13 +293,12 @@ def render_dataset_overview(loaded):
 def render_analysis_results(
     current,
     loaded,
-    user
+    user,
+    project_id
 ):
-
     result = current["result"]
 
     with st.container(border=True):
-
         st.subheader("Analysis results")
 
         st.caption("Preliminary dataset analysis")
@@ -268,10 +323,7 @@ def render_analysis_results(
         status_counts = result["status_counts"]
 
         if status_counts:
-
-            st.subheader(
-                "Merge request status"
-            )
+            st.subheader("Merge request status")
 
             chart_data = [
                 {
@@ -296,17 +348,13 @@ def render_analysis_results(
         st.divider()
 
         if current["saved_id"] is not None:
-
-            st.success(
-                "Analysis saved successfully."
-            )
+            st.success("Analysis saved successfully.")
 
             st.caption(
                 f"Analysis ID: {current['saved_id']}"
             )
 
             if user is not None:
-
                 st.page_link(
                     "views/history.py",
                     label="Open analysis history",
@@ -314,22 +362,19 @@ def render_analysis_results(
                 )
 
         elif user is None:
-
             st.info(
-                "Your analysis is available in this "
-                "session. Sign in to save it permanently."
+                "Sign in to save your analysis "
+                "and access it later."
             )
 
             with st.container(
                 horizontal=True,
                 gap="small"
             ):
-
                 if st.button(
                     "Sign in",
                     key="analysis_sign_in"
                 ):
-
                     st.session_state[
                         "auth_requested_mode"
                     ] = "Sign in"
@@ -343,7 +388,6 @@ def render_analysis_results(
                     key="analysis_register",
                     type="primary"
                 ):
-
                     st.session_state[
                         "auth_requested_mode"
                     ] = "Create account"
@@ -353,9 +397,7 @@ def render_analysis_results(
                     )
 
         else:
-
             if current.get("save_error"):
-
                 st.error(
                     "Unable to save analysis. "
                     "Your results are still available."
@@ -366,22 +408,20 @@ def render_analysis_results(
                 )
 
             else:
-
                 st.info(
-                    "This analysis has not "
-                    "been saved yet."
+                    "This analysis has not been saved yet."
                 )
 
             if st.button(
-                "Save to history",
+                "Save to selected project",
                 type="primary",
                 icon=":material/bookmark:"
             ):
-
                 save_current_analysis(
                     user,
                     loaded,
-                    current
+                    current,
+                    project_id
                 )
 
                 st.rerun()
@@ -389,8 +429,7 @@ def render_analysis_results(
 
 render_page_header(
     "New analysis",
-    "Upload and analyze your project's "
-    "merge requests."
+    "Upload and analyze your project's merge requests."
 )
 
 
@@ -404,16 +443,15 @@ if user is None:
     )
 
 
-render_data_source(user)
+project_id = render_project_selector(user)
+
+render_data_source(user, project_id)
 
 
-loaded = st.session_state.get(
-    "loaded_dataset"
-)
+loaded = st.session_state.get("loaded_dataset")
 
 
 if loaded is not None:
-
     render_dataset_overview(loaded)
 
     current = st.session_state.get(
@@ -421,26 +459,25 @@ if loaded is not None:
     )
 
     if current is None:
-
         if st.button(
             "Run preliminary analysis",
             type="primary",
             icon=":material/play_arrow:"
         ):
-
             run_analysis(
                 loaded,
-                user
+                user,
+                project_id
             )
 
             st.rerun()
 
     else:
-
         render_analysis_results(
             current,
             loaded,
-            user
+            user,
+            project_id
         )
 
     if st.button(
@@ -448,7 +485,6 @@ if loaded is not None:
         icon=":material/delete:",
         type="tertiary"
     ):
-
         st.session_state.pop(
             "loaded_dataset",
             None

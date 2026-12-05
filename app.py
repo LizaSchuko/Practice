@@ -20,10 +20,7 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-st.logo(
-    str(LOGO_PATH),
-    size="large"
-)
+st.logo(str(LOGO_PATH), size="large")
 
 
 def open_authentication(page, mode):
@@ -50,6 +47,12 @@ new_analysis = st.Page(
     "views/new_analysis.py",
     title="New analysis",
     icon=":material/add_circle:"
+)
+
+projects = st.Page(
+    "views/projects.py",
+    title="My projects",
+    icon=":material/folder:"
 )
 
 merge_requests = st.Page(
@@ -93,6 +96,10 @@ workspace_pages = [
     new_analysis
 ]
 
+if user is not None:
+    workspace_pages.append(projects)
+
+
 analytics_pages = [
     merge_requests,
     dependencies,
@@ -121,7 +128,6 @@ navigation = st.navigation(
 
 
 if navigation.url_path != authentication.url_path:
-
     render_sidebar(
         workspace_pages,
         analytics_pages,
@@ -134,7 +140,6 @@ if navigation.url_path != authentication.url_path:
         horizontal_alignment="distribute",
         vertical_alignment="center"
     ):
-
         st.page_link(
             overview,
             label="**MergeFlow**",
@@ -148,9 +153,7 @@ if navigation.url_path != authentication.url_path:
             width="content",
             gap="small"
         ):
-
             if user is None:
-
                 if st.button(
                     "Sign in",
                     key="header_sign_in",
@@ -172,7 +175,6 @@ if navigation.url_path != authentication.url_path:
                     )
 
             else:
-
                 if st.button(
                     "History",
                     key="header_history",

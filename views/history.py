@@ -10,6 +10,7 @@ from modules.history import (
     get_analysis_history,
     get_saved_analysis
 )
+from modules.projects import get_projects
 
 
 user = st.session_state.get("current_user")
@@ -27,9 +28,8 @@ render_page_header(
 
 
 try:
-    records = get_analysis_history(
-        user["id"]
-    )
+    records = get_analysis_history(user["id"])
+    projects = get_projects(user["id"])
 
 except SQLAlchemyError:
     st.error("Unable to load analysis history.")
@@ -56,9 +56,7 @@ if not records:
             "Start new analysis",
             type="primary"
         ):
-            st.switch_page(
-                "views/new_analysis.py"
-            )
+            st.switch_page("views/new_analysis.py")
 
     st.stop()
 
@@ -85,20 +83,57 @@ grid.metric(
 )
 
 
-st.space("small")
+project_names = {
+    project["id"]: project["name"]
+    for project in projects
+}
+
+project_options = [None] + list(project_names)
 
 
-search = st.text_input(
-    "Search analyses",
-    placeholder="Search by filename or project",
-    label_visibility="collapsed"
-).strip().casefold()
+if "requested_history_project" in st.session_state:
+    requested_project = st.session_state.pop(
+        "requested_history_project"
+    )
+
+    st.session_state["history_project_widget"] = (
+        requested_project
+        if requested_project in project_options
+        else None
+    )
+
+
+with st.container(border=True):
+    filters = st.grid(
+        2,
+        min_column_width=230
+    )
+
+    search = filters.text_input(
+        "Search analyses",
+        placeholder="Search by filename or project"
+    ).strip().casefold()
+
+    selected_project = filters.selectbox(
+        "Project",
+        options=project_options,
+        format_func=lambda value: (
+            project_names[value]
+            if value is not None
+            else "All projects"
+        ),
+        key="history_project_widget"
+    )
 
 
 filtered_records = [
     record
     for record in records
-    if search in (
+    if (
+        selected_project is None
+        or record["project_id"] == selected_project
+    )
+    and search in (
         record["filename"]
         + " "
         + record["project_name"]
@@ -113,16 +148,13 @@ st.caption(
 
 
 for record in filtered_records:
-
     with st.container(border=True):
-
         with st.container(
             horizontal=True,
             horizontal_alignment="distribute",
             vertical_alignment="center"
         ):
             with st.container(width="content"):
-
                 st.subheader(
                     record["filename"],
                     anchor=False
@@ -161,14 +193,21 @@ for record in filtered_records:
                             "saved_id": saved["id"]
                         }
 
+                        st.session_state[
+                            "active_project_id"
+                        ] = saved["project_id"]
+
+                        st.session_state.pop(
+                            "analysis_project_widget",
+                            None
+                        )
+
                         st.switch_page(
                             "views/new_analysis.py"
                         )
 
                 except SQLAlchemyError:
-                    st.error(
-                        "Unable to open analysis."
-                    )
+                    st.error("Unable to open analysis.")
 
         st.divider()
 
@@ -184,4 +223,4 @@ for record in filtered_records:
 
 
 if not filtered_records:
-    st.info("No analyses match your search.")
+    st.info("No analyses match your filters.")
