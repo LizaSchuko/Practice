@@ -75,3 +75,19 @@ def test_inactive_incomplete_and_duplicate_records():
     assert all(row["mr_ids"] == [101] for row in unresolved)
     assert generate_recommendations({}) == []
     assert generate_recommendations({"review": None, "graph": {"actor_nodes": []}}) == []
+
+
+def test_unknown_comment_date_preserves_each_warning_and_note_id():
+    first = {"type": "unknown_comment_date", "target": 101, "note_id": 25, "evidence": "Requires: !12"}
+    second = {**first, "note_id": 26}
+    result = {"dependencies": {"warnings": [
+        first, first, second, {"type": "unresolved_reference", "target": 101},
+    ]}}
+    rows = generate_recommendations(result)
+    assert len(rows) == 2
+    assert {row["evidence"]["note_id"] for row in rows} == {25, 26}
+    for row in rows:
+        assert row["rule_id"] == "unknown_comment_date"
+        assert row["category"] == "data_quality" and row["severity"] == "info"
+        assert row["mr_ids"] == [101]
+        assert row["evidence"]["evidence"] == first["evidence"]

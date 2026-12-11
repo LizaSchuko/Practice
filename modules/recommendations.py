@@ -22,6 +22,8 @@ _RULES = {
                           "Verify the explicit actor type in the source data."),
     "review_data_warning": ("data_quality", "info", "Check review data",
                             "Inspect the recorded lifecycle or review timestamps."),
+    "unknown_comment_date": ("data_quality", "info", "Check dependency comment date",
+                             "Verify the comment timestamp before using it as historical evidence."),
 }
 _ACTIONS = {
     "not_found": "Check the referenced merge request IID.",
@@ -135,6 +137,11 @@ def generate_recommendations(result: dict) -> list:
     for row in records("dependencies", "diagnostics"):
         if row.get("type") == "blocked_without_reference":
             add("blocked_without_reference", [], [row.get("mr_id")], row)
+
+    for row in records("dependencies", "warnings"):
+        if row.get("type") == "unknown_comment_date":
+            add("unknown_comment_date", [], [row.get("target")], row,
+                (_json([row.get("note_id"), row.get("evidence")]),))
 
     for row in records("graph", "actor_nodes"):
         if row.get("actor_type") == "unknown":
