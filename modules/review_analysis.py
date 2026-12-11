@@ -39,6 +39,8 @@ def _classify(mr, cutoff, threshold, warnings):
 
     merged, closed = dates["merged_at"], dates["closed_at"]
     review = dates["first_review_at"]
+    if review is not None and review > cutoff:
+        review = None
     end = merged or closed
     status = "unknown"
     state = "unknown"
@@ -63,7 +65,7 @@ def _classify(mr, cutoff, threshold, warnings):
             review is not None and (review < created or (end is not None and review > end))
         ):
             issue = ("invalid_review_date", "Review timestamp is invalid or outside the MR lifecycle")
-        elif review is not None and review <= cutoff:
+        elif review is not None:
             status = "reviewed"
         else:
             status = "waiting" if state == "opened" else "finished_without_review"
@@ -78,7 +80,7 @@ def _classify(mr, cutoff, threshold, warnings):
         "mr_id": mr_id, "project_id": mr.get("project_id"), "author_id": mr.get("author_id"),
         "actor_type": _actor_type(mr.get("actor_type")),
         "state_as_of": state, "review_status": status, "created_at": _stamp(created),
-        "first_review_at": _stamp(review) if review is not None and review <= cutoff else None,
+        "first_review_at": _stamp(review),
         "time_to_review_hours": reviewed, "waiting_hours": waiting, "threshold_exceeded": exceeded,
     }
 

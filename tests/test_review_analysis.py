@@ -110,3 +110,25 @@ def test_review_analysis_on_full_dataset():
         assert row["waiting_hours"] == (cutoff - created_at).total_seconds() / 3600 > 48
         assert row["review_status"] == "waiting"
     assert dataset == original
+
+
+def test_review_after_completion_does_not_affect_earlier_snapshots():
+    dataset = {"merge_requests": [_mr(
+        1, state="closed", closed_at="2026-04-04T10:00:00Z",
+        first_review_at="2026-04-06T10:00:00Z",
+    )]}
+    earlier = analyze_reviews(dataset, 12, "2026-04-03T10:00:00Z")
+    row, = earlier["merge_requests"]
+    assert row["review_status"] == "waiting"
+    assert row["waiting_hours"] == 24 and row["threshold_exceeded"] is True
+    assert row["first_review_at"] is None and earlier["warnings"] == []
+
+    before_review = analyze_reviews(dataset, 12, AS_OF)
+    row, = before_review["merge_requests"]
+    assert row["review_status"] == "finished_without_review"
+    assert row["first_review_at"] is None and before_review["warnings"] == []
+
+    at_review = analyze_reviews(dataset, 12, "2026-04-06T10:00:00Z")
+    row, = at_review["merge_requests"]
+    assert row["review_status"] == "unknown"
+    assert at_review["warnings"][0]["type"] == "invalid_review_date"
