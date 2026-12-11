@@ -46,6 +46,16 @@ def _rules(result):
     return {row["rule_id"] for row in result["recommendations"]}
 
 
+def _actor_edges(result):
+    pairs = []
+    for edge in result["graph"]["actor_edges"]:
+        if "source_actor_id" in edge and "target_actor_id" in edge:
+            pairs.append((edge["source_actor_id"], edge["target_actor_id"]))
+        else:
+            pairs.append((edge["source"], edge["target"]))
+    return pairs
+
+
 def test_participant_modules_exchange_results():
     dataset = _dataset(
         _mr(101, 2, description="Requires: !999"),
@@ -75,7 +85,7 @@ def test_pipeline_active_blocking_and_threshold():
         assert (blocking["blocker_actor_id"], blocking["blocked_actor_id"]) == (1, 2)
         assert blocking["duration_hours"] == 72
         assert blocking["is_active"] is True and blocking["threshold_exceeded"] is overdue
-        assert result["graph"]["actor_edges"]
+        assert _actor_edges(result) == [(1, 2)]
         assert (1 in {row["actor_id"] for row in result["graph"]["actor_bottlenecks"]}) == overdue
         assert ("overdue_blocking" in _rules(result)) == overdue
         assert result["conflicts"]["conflicts"] == []
@@ -103,7 +113,7 @@ def test_pipeline_cross_project_and_qualified_no_fallback():
     blocking, = result["blocking"]["blockings"]
     assert (blocking["blocker_id"], blocking["blocked_id"], blocking["duration_hours"]) == (101, 102, 72)
     assert (blocking["blocker_actor_id"], blocking["blocked_actor_id"]) == (1, 2)
-    assert result["graph"]["actor_edges"]
+    assert _actor_edges(result) == [(1, 2)]
     unresolved, = result["dependencies"]["unresolved_references"]
     assert (unresolved["reference"], unresolved["reason"]) == ("shop/api!1", "not_found")
 
@@ -130,9 +140,12 @@ def test_pipeline_cycle_preserves_direction_and_actor_types():
     )
     result = _run(dataset)
     assert set(_edges(result)) == {(101, 102), (102, 103), (103, 101)}
-    for cycle in result["graph"]["cycles"]:
+    cycles = result["graph"]["cycles"]
+    assert cycles, "Expected the graph to contain a dependency cycle"
+    for cycle in cycles:
         vertices = cycle[:-1] if cycle[0] == cycle[-1] else cycle
         assert set(zip(vertices, vertices[1:] + vertices[:1])) == set(_edges(result))
+    assert set(_actor_edges(result)) == {(1, 2), (2, 3), (3, 1)}
     actor_types = {row["actor_id"]: row["actor_type"] for row in result["graph"]["actor_nodes"]}
     assert actor_types == {1: "human", 2: "ai_agent", 3: "unknown"}
     exported = list(csv.DictReader(io.StringIO(export_csv(result, "actors").decode("utf-8-sig")),
