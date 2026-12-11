@@ -1,7 +1,9 @@
 import json
 from copy import deepcopy
+from datetime import datetime
 from unittest import TestCase
 
+from modules.analysis_data import read_analysis_dataset
 from modules.review_analysis import analyze_reviews
 
 AS_OF = "2026-04-05T10:00:00Z"
@@ -87,3 +89,24 @@ def test_empty_and_invalid_parameters():
     for date in (None, "not a date", "2026-04-01T00:00:00"):
         with TestCase().assertRaises(ValueError):
             analyze_reviews({}, 48, date)
+
+
+def test_review_analysis_on_full_dataset():
+    dataset = read_analysis_dataset()
+    original = deepcopy(dataset)
+    snapshot = "2026-05-01T00:00:00Z"
+    cutoff = datetime.fromisoformat(snapshot)
+    result = analyze_reviews(dataset, 48, snapshot)
+    rows = result["merge_requests"]
+    mrs = {mr["id"]: mr for mr in dataset["merge_requests"]}
+
+    assert len(rows) == result["metrics"]["total_mrs"] == 240
+    assert {row["mr_id"] for row in rows} == set(mrs)
+    assert result["metrics"]["reviewed_mrs"] == 150
+    assert result["metrics"]["review_coverage_percent"] == 62.5
+    assert len(result["overdue_reviews"]) == result["metrics"]["overdue_review_mrs"] == 37
+    for row in result["overdue_reviews"]:
+        created_at = datetime.fromisoformat(mrs[row["mr_id"]]["created_at"])
+        assert row["waiting_hours"] == (cutoff - created_at).total_seconds() / 3600 > 48
+        assert row["review_status"] == "waiting"
+    assert dataset == original
