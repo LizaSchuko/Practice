@@ -5,11 +5,16 @@ from datetime import datetime, timezone
 from modules.analysis_data import resolve_mr_reference
 
 DEPENDENCY_PATTERN = re.compile(
-    r"^[^\S\n]*(?:[-*][^\S\n]*)?"
-    r"(?:depends[^\S\n]+on|blocked(?:[^\S\n]+by)?|requires|требует"
-    r"|зависит[^\S\n]+от|заблокирован)\b"
-    r"(?:[^\S\n]*:[^\S\n]*|[^\S\n]+)(?P<references>[^\r\n]*)",
-    re.IGNORECASE | re.MULTILINE,
+    r"\b(?:depends[^\S\r\n]+on|blocked[^\S\r\n]+by|blocked(?=[^\S\r\n]*[:!])"
+    r"|requires|требует|зависит[^\S\r\n]+от|заблокирован)\b"
+    r"(?:[^\S\r\n]*:[^\S\r\n]*|[^\S\r\n]+)",
+    re.IGNORECASE,
+)
+REFERENCE_TOKEN = re.compile(r"[^\s,;]+")
+REFERENCE_SEPARATOR = re.compile(
+    r"[^\S\r\n]*(?:[,;][^\S\r\n]*(?:(?:and|и)[^\S\r\n]+)?"
+    r"|(?<!\S)(?:and|и)[^\S\r\n]+)",
+    re.IGNORECASE,
 )
 PROJECT_PATH = r"(?:[\w.%~-]+/)+[\w.%~-]+"
 REFERENCE_PATTERN = re.compile(
@@ -89,16 +94,31 @@ def _extract_references(text):
         return
 
     for statement in DEPENDENCY_PATTERN.finditer(text):
-        evidence = statement.group(0).strip()
-        for part in statement["references"].split(","):
-            tokens = part.split(maxsplit=1)
-            token = tokens[0].rstrip(".;") if tokens else ""
+        references = []
+        position = statement.end()
+        evidence_end = position
+        while token_match := REFERENCE_TOKEN.match(text, position):
+            token = token_match[0].rstrip(".")
             match = REFERENCE_PATTERN.fullmatch(token)
             if match:
                 path = match["path"] or match["url_path"]
-                yield token, path, int(match["iid"] or match["url_iid"]), evidence
+                references.append((token, path, int(match["iid"] or match["url_iid"])))
+            elif "!" in token or token.lower().startswith(("http://", "https://")):
+                references.append((token, None, None))
             else:
-                yield token, None, None, evidence
+                break
+
+            evidence_end = token_match.end()
+            if token_match[0].endswith("."):
+                break
+            separator = REFERENCE_SEPARATOR.match(text, evidence_end)
+            if separator is None:
+                break
+            position = separator.end()
+
+        evidence = text[statement.start():evidence_end].strip()
+        for token, path, iid in references:
+            yield token, path, iid, evidence
 
 
 def _resolve_reference(iid, path, project_id, projects, by_iid, by_project_iid):

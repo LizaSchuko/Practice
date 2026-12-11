@@ -1,5 +1,6 @@
 from copy import deepcopy
 
+from modules.analysis_data import read_analysis_dataset
 from modules.dependencies import find_dependencies
 
 AS_OF = "2026-05-01T00:00:00Z"
@@ -403,3 +404,44 @@ def test_deduplicates_evidence_and_prefers_comment_at_equal_time():
     assert edge["evidence"] == "Blocked by: !11"
     assert result["unresolved_references"] == []
     assert result["warnings"][0]["type"] == "unknown_comment_date"
+
+
+def test_dependency_lists_and_inline_expressions():
+    cases = (
+        ("Depends on: !1 and !2", {101, 102}),
+        ("Depends on: !1, !2 and !3", {101, 102, 103}),
+        ("Depends on: !1; !2", {101, 102}),
+        ("Depends on: !1; Requires: !2", {101, 102}),
+        ("This MR depends on !1", {101}),
+    )
+    for description, sources in cases:
+        result = analyze(
+            make_mr(101, 1), make_mr(102, 2), make_mr(103, 3),
+            make_mr(104, 4, description=description),
+        )
+        assert pairs(result) == {(source, 104) for source in sources}, description
+        assert result["unresolved_references"] == [], description
+
+
+def test_dependency_list_stops_at_trailing_prose():
+    result = analyze(
+        make_mr(101, 1), make_mr(102, 2),
+        make_mr(103, 3, description="Depends on: !1, see also !2"),
+    )
+    assert pairs(result) == {(101, 103)}
+    assert result["unresolved_references"] == []
+    assert result["dependencies"][0]["evidence"] == "Depends on: !1"
+
+
+def test_dependencies_on_full_dataset():
+    dataset = read_analysis_dataset()
+    original = deepcopy(dataset)
+    result = find_dependencies(dataset, AS_OF)
+    projects = {mr["id"]: mr["project_id"] for mr in dataset["merge_requests"]}
+    edges = pairs(result)
+
+    assert len(result["nodes"]) == 240
+    assert len(result["dependencies"]) == len(edges) == 47
+    assert (5012, 5015) in edges
+    assert sum(projects[source] != projects[target] for source, target in edges) == 40
+    assert dataset == original
