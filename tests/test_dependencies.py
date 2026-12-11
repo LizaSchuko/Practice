@@ -433,6 +433,30 @@ def test_dependency_list_stops_at_trailing_prose():
     assert result["dependencies"][0]["evidence"] == "Depends on: !1"
 
 
+def test_negated_dependency_expressions_do_not_create_edges_or_warnings():
+    for text in (
+        "This MR no longer depends on !1",
+        "This MR is not blocked by !1",
+        "This MR doesn't depend on !1",
+        "This MR isn’t blocked by !1",
+        "This MR never requires !1",
+        "Этот MR больше не зависит от !1",
+        "Этот MR не заблокирован !1",
+    ):
+        result = analyze(make_mr(101, 1), make_mr(102, 2, description=text))
+        assert result["dependencies"] == [], text
+        assert result["unresolved_references"] == [], text
+
+
+def test_negated_expression_does_not_hide_affirmative_dependency():
+    result = analyze(
+        make_mr(101, 1), make_mr(102, 2),
+        make_mr(103, 3, description="This MR no longer depends on !99; it depends on !2"),
+    )
+    assert pairs(result) == {(102, 103)}
+    assert result["unresolved_references"] == []
+
+
 def test_dependencies_on_full_dataset():
     dataset = read_analysis_dataset()
     original = deepcopy(dataset)

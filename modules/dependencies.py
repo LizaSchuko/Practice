@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 from modules.analysis_data import resolve_mr_reference
 
 DEPENDENCY_PATTERN = re.compile(
-    r"\b(?:depends[^\S\r\n]+on|blocked[^\S\r\n]+by|blocked(?=[^\S\r\n]*[:!])"
-    r"|requires|требует|зависит[^\S\r\n]+от|заблокирован)\b"
+    r"\b(?:(?P<negation>no[^\S\r\n]+longer|not|never|\w+n['’]t|не)[^\S\r\n]+)?"
+    r"(?:depends?[^\S\r\n]+on|blocked[^\S\r\n]+by|blocked(?=[^\S\r\n]*[:!])"
+    r"|requires?|требует|зависит[^\S\r\n]+от|заблокирован)\b"
     r"(?:[^\S\r\n]*:[^\S\r\n]*|[^\S\r\n]+)",
     re.IGNORECASE,
 )
@@ -94,6 +95,8 @@ def _extract_references(text):
         return
 
     for statement in DEPENDENCY_PATTERN.finditer(text):
+        if statement["negation"]:
+            continue
         references = []
         position = statement.end()
         evidence_end = position
