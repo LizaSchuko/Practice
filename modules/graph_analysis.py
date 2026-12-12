@@ -90,6 +90,94 @@ def _build_actor_graph(
 
     return actor_graph
 
+
+def _describe_actor_graph(
+    actor_graph: nx.DiGraph,
+    threshold_hours: float
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Расчёт характеристик графа акторов и поиск узких мест."""
+    actor_nodes = []
+    actor_edges = []
+    actor_bottlenecks = []
+
+    for actor_id in sorted(actor_graph.nodes):
+        attributes = actor_graph.nodes[actor_id]
+
+        blocked_actor_ids = []
+        mr_ids = set()
+        active_blocking_count = 0
+        threshold_exceeded_count = 0
+        max_blocking_hours = None
+
+        for target in sorted(actor_graph.successors(actor_id)):
+            mr_pairs = actor_graph.edges[actor_id, target]["mr_pairs"]
+
+            blocked_actor_ids.append(target)
+            active_blocking_count += len(mr_pairs)
+
+            edge_max_hours = None
+            edge_exceeded_count = 0
+
+            for pair in mr_pairs:
+                mr_ids.add(pair["blocker_id"])
+                mr_ids.add(pair["blocked_id"])
+
+                duration = pair["duration_hours"]
+
+                if duration is None:
+                    continue
+
+                if edge_max_hours is None or duration > edge_max_hours:
+                    edge_max_hours = duration
+
+                if duration > threshold_hours:
+                    edge_exceeded_count += 1
+
+            threshold_exceeded_count += edge_exceeded_count
+
+            if edge_max_hours is not None:
+                if max_blocking_hours is None or edge_max_hours > max_blocking_hours:
+                    max_blocking_hours = edge_max_hours
+
+            actor_edges.append({
+                "source": actor_id,
+                "target": target,
+                "active_blocking_count": len(mr_pairs),
+                "max_blocking_hours": edge_max_hours,
+                "threshold_exceeded_count": edge_exceeded_count,
+                "mr_pairs": mr_pairs
+            })
+
+        is_bottleneck = threshold_exceeded_count > 0
+
+        actor_nodes.append({
+            "actor_id": actor_id,
+            "name": attributes["name"],
+            "actor_type": attributes["actor_type"],
+            "role": attributes["role"],
+            "is_blocked": actor_graph.in_degree(actor_id) > 0,
+            "is_bottleneck": is_bottleneck,
+            "in_degree": actor_graph.in_degree(actor_id),
+            "out_degree": actor_graph.out_degree(actor_id),
+            "blocked_actor_count": len(blocked_actor_ids),
+            "active_blocking_count": active_blocking_count,
+            "max_blocking_hours": max_blocking_hours
+        })
+
+        if is_bottleneck:
+            actor_bottlenecks.append({
+                "actor_id": actor_id,
+                "blocked_actor_ids": blocked_actor_ids,
+                "blocked_actor_count": len(blocked_actor_ids),
+                "active_blocking_count": active_blocking_count,
+                "threshold_exceeded_count": threshold_exceeded_count,
+                "max_blocking_hours": max_blocking_hours,
+                "threshold_hours": threshold_hours,
+                "mr_ids": sorted(mr_ids)
+            })
+
+    return actor_nodes, actor_edges, actor_bottlenecks
+
 def _build_graph(dependency_result: dict) -> nx.DiGraph:
     """Построение графа зависимостей."""
     graph = nx.DiGraph()
@@ -185,8 +273,9 @@ def analyze_graph(
     blocking_result: dict,
     threshold_hours: float
 ) -> dict:
-    """Основная функция модуля."""
+    """Анализ графов зависимостей MR и акторов."""
     _validate_threshold(threshold_hours)
+
     graph = _build_graph(dependency_result)
 
     active_pairs = _collect_active_pairs(
@@ -200,17 +289,39 @@ def analyze_graph(
     )
 
     cycles = _find_cycles(graph)
-    
+
+    actor_graph = _build_actor_graph(
+        dataset,
+        active_pairs
+    )
+
+    actor_nodes, actor_edges, actor_bottlenecks = _describe_actor_graph(
+        actor_graph,
+        threshold_hours
+    )
+
+    blocked_actor_count = sum(
+        node["is_blocked"] for node in actor_nodes
+    )
+
     return {
         "nodes": nodes,
         "edges": edges,
         "cycles": cycles,
         "bottlenecks": bottlenecks,
+        "actor_nodes": actor_nodes,
+        "actor_edges": actor_edges,
+        "actor_bottlenecks": actor_bottlenecks,
 
         "metrics": {
             "node_count": len(nodes),
             "edge_count": len(edges),
             "cycle_count": len(cycles),
-            "bottleneck_count": len(bottlenecks)
+            "bottleneck_count": len(bottlenecks),
+            "actor_count": len(actor_nodes),
+            "actor_edge_count": len(actor_edges),
+            "actor_bottleneck_count": len(actor_bottlenecks),
+            "blocked_actor_count": blocked_actor_count
         }
     }
+
