@@ -2,9 +2,6 @@ import networkx as nx
 import math
 
 
-
-MIN_DIRECTLY_BLOCKED = 2
-
 VALID_ACTOR_TYPES = {"human", "ai_agent", "unknown"}
 
 def _validate_threshold(threshold_hours: float) -> None:
@@ -222,39 +219,56 @@ def _collect_active_pairs(
 
 def _describe_graph(
     graph: nx.DiGraph,
-    active_pairs: dict[tuple[int, int], float | None]
+    active_pairs: dict[tuple[int, int], float | None],
+    threshold_hours: float
 ) -> tuple[list[dict], list[dict], list[dict]]:
-    """Анализ вершин, рёбер и поиск узких мест."""
-    edges, nodes, bottlenecks = [], [], []
+    """Анализ вершин, рёбер и поиск узких мест среди MR."""
+    nodes = []
+    edges = []
+    bottlenecks = []
+
     blocked_nodes = set()
     blocked_counts = {}
-    for source, target in active_pairs:
-        if source != target:
-            blocked_counts[source] = blocked_counts.get(source, 0) + 1
+    bottleneck_ids = set()
+
+    for (source, target), duration in active_pairs.items():
         blocked_nodes.add(target)
+
+        if source == target:
+            continue
+
+        blocked_counts[source] = blocked_counts.get(source, 0) + 1
+
+        if duration is not None and duration > threshold_hours:
+            bottleneck_ids.add(source)
+
     for node in sorted(graph.nodes):
         blocked_count = blocked_counts.get(node, 0)
-        is_bottleneck = blocked_count >= MIN_DIRECTLY_BLOCKED
+        is_bottleneck = node in bottleneck_ids
+
         if is_bottleneck:
             bottlenecks.append({
                 "mr_id": node,
                 "directly_blocked_count": blocked_count
             })
+
         nodes.append({
             "id": node,
             "is_blocked": node in blocked_nodes,
             "is_bottleneck": is_bottleneck,
             "in_degree": graph.in_degree(node),
-            "out_degree": graph.out_degree(node)
+            "out_degree": graph.out_degree(node),
+            "directly_blocked_count": blocked_count
         })
+
     for source, target in sorted(graph.edges):
         edges.append({
             "source": source,
             "target": target,
             "is_blocking": (source, target) in active_pairs
         })
-    return nodes, edges, bottlenecks
 
+    return nodes, edges, bottlenecks
 
 def _find_cycles(graph: nx.DiGraph) -> list[list[int]]:
     """Поиск циклических зависимостей."""
@@ -285,7 +299,8 @@ def analyze_graph(
 
     nodes, edges, bottlenecks = _describe_graph(
         graph,
-        active_pairs
+        active_pairs,
+        threshold_hours
     )
 
     cycles = _find_cycles(graph)
