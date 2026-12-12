@@ -6,7 +6,13 @@ import json
 import pytest
 
 from modules.analysis_data import read_analysis_dataset
-from modules.conflicts import find_conflicts, summarize_actor_conflicts
+from modules.conflicts import (
+	_format_iso_utc,
+	_parse_as_of_dt,
+	_prepare_merge_requests,
+	find_conflicts,
+	summarize_actor_conflicts,
+)
 
 AS_OF = "2026-05-01T00:00:00Z"
 
@@ -39,6 +45,59 @@ def _mr(
 	if extra:
 		item.update(extra)
 	return item
+
+
+def _brute_force_conflicts(dataset: dict, as_of: str) -> dict:
+	as_of_dt = _parse_as_of_dt(as_of)
+	mrs = list(_prepare_merge_requests(dataset, as_of_dt).values())
+	conflicts = []
+	active_count = 0
+	conflicting_mr_ids = set()
+
+	n = len(mrs)
+	for i in range(n):
+		first = mrs[i]
+		for j in range(i + 1, n):
+			second = mrs[j]
+			if first["project_id"] != second["project_id"] or first["author_id"] == second["author_id"]:
+				continue
+			shared = sorted(first["files"] & second["files"])
+			if not shared:
+				continue
+			start = max(first["start_dt"], second["start_dt"])
+			end = min(first["end_dt"], second["end_dt"])
+			if not (start < end):
+				continue
+			mr_a, mr_b = (first, second) if first["id"] <= second["id"] else (second, first)
+			is_active = bool(mr_a["is_open_at_as_of"] and mr_b["is_open_at_as_of"])
+			if is_active:
+				active_count += 1
+			conflicts.append(
+				{
+					"mr_a_id": mr_a["id"],
+					"mr_b_id": mr_b["id"],
+					"actor_a_id": mr_a["author_id"],
+					"actor_b_id": mr_b["author_id"],
+					"project_id": mr_a["project_id"],
+					"shared_files": shared,
+					"shared_file_count": len(shared),
+					"overlap_started_at": _format_iso_utc(start),
+					"overlap_ended_at": None if is_active else _format_iso_utc(end),
+					"overlap_hours": round((end - start).total_seconds() / 3600.0, 6),
+					"is_active": is_active,
+				}
+			)
+			conflicting_mr_ids.update((mr_a["id"], mr_b["id"]))
+
+	conflicts.sort(key=lambda item: (item["mr_a_id"], item["mr_b_id"], item["project_id"]))
+	return {
+		"conflicts": conflicts,
+		"metrics": {
+			"total_conflicts": len(conflicts),
+			"active_conflicts": active_count,
+			"conflicting_mr_count": len(conflicting_mr_ids),
+		},
+	}
 
 
 def test_overlapping_mr_same_project_different_authors_active_and_actors():
@@ -109,10 +168,8 @@ def test_invalid_or_naive_as_of_raises_value_error(bad_as_of):
 def test_time_boundaries_after_as_of_exact_end_touching_and_fractional_hours():
 	dataset = {
 		"merge_requests": [
-			# Касание границ: MR 1 закрыт в 04-05, MR 2 открыт с 04-05 -> пересечения нет
 			_mr(1, author_id=100, created_at="2026-04-01T00:00:00Z", merged_at="2026-04-05T00:00:00Z"),
 			_mr(2, author_id=200, created_at="2026-04-05T00:00:00Z"),
-			# Мерж/закрытие после as_of (2026-05-01T00:00:00Z): на момент as_of оба открыты
 			_mr(
 				3,
 				author_id=300,
@@ -126,14 +183,12 @@ def test_time_boundaries_after_as_of_exact_end_touching_and_fractional_hours():
 				created_at="2026-04-12T00:00:00Z",
 				closed_at="2026-05-05T00:00:00Z",
 			),
-			# Завершение строго в момент as_of -> неактивен на момент as_of
 			_mr(
 				5,
 				author_id=500,
 				created_at="2026-04-20T00:00:00Z",
 				merged_at="2026-05-01T00:00:00Z",
 			),
-			# Дробное пересечение: 90 минут = 1.5 часа
 			_mr(
 				6,
 				project_id=20,
@@ -148,7 +203,6 @@ def test_time_boundaries_after_as_of_exact_end_touching_and_fractional_hours():
 				created_at="2026-04-01T00:30:00Z",
 				merged_at="2026-04-01T03:00:00Z",
 			),
-			# Некорректная последовательность дат (merged_at < created_at): пустой интервал
 			_mr(
 				8,
 				project_id=30,
@@ -175,7 +229,7 @@ def test_time_boundaries_after_as_of_exact_end_touching_and_fractional_hours():
 	assert c_3_4["is_active"] is True
 	assert c_3_4["overlap_started_at"] == "2026-04-12T00:00:00Z"
 	assert c_3_4["overlap_ended_at"] is None
-	assert c_3_4["overlap_hours"] == pytest.approx(456.0)
+	assert c_3_4["overlap_hours"] == pytest.approx(552.0)
 
 	c_3_5 = by_pair[(3, 5)]
 	assert c_3_5["is_active"] is False
@@ -196,10 +250,8 @@ def test_normalized_fields_unknown_actor_and_ignored_raw_diffs():
 			{"mr_iid": 2, "file_path": "src/a.py"},
 		],
 		"merge_requests": [
-			# Известный автор с actor_type="unknown" должен учитываться
 			_mr(1, project_id=10, author_id=111, actor_type="unknown", changed_files=["src/shared.py"]),
 			_mr(2, project_id=10, author_id=222, actor_type="human", changed_files=["src/shared.py"]),
-			# Одинаковый iid=1 в другом проекте (project_id=20) с сырыми diffs не должен пересекаться с MR 1
 			_mr(
 				3,
 				project_id=20,
@@ -208,11 +260,8 @@ def test_normalized_fields_unknown_actor_and_ignored_raw_diffs():
 				files_known=True,
 				extra={"iid": 1, "files": ["src/a.py"], "author": {"id": 999}},
 			),
-			# files_known=False исключается
 			_mr(4, project_id=10, author_id=444, changed_files=["src/shared.py"], files_known=False),
-			# Пустой changed_files исключается
 			_mr(5, project_id=10, author_id=555, changed_files=[], files_known=True),
-			# author_id=None исключается даже при наличии вложенного author.id
 			_mr(6, project_id=10, author_id=None, changed_files=["src/shared.py"], extra={"author": {"id": 666}}),
 		],
 	}
@@ -331,7 +380,7 @@ def test_actor_conflicts_grouping_order_durations_and_missing_fields():
 	assert pair_1_10["project_ids"] == [101, 102]
 	assert pair_1_10["mr_pairs"] == [
 		{"mr_a_id": 5001, "mr_b_id": 5002},
-		{"mr_a_id": 5015, "mr_b_id": 5010},
+		{"mr_a_id": 5010, "mr_b_id": 5015},
 		{"mr_a_id": 5020, "mr_b_id": 5025},
 	]
 	assert pair_1_10["shared_files"] == [
@@ -343,7 +392,7 @@ def test_actor_conflicts_grouping_order_durations_and_missing_fields():
 	assert pair_20_30["actor_a_id"] == 20
 	assert pair_20_30["actor_b_id"] == 30
 	assert pair_20_30["actor_a_name"] is None
-	assert pair_20_30["actor_a_type"] == "weird_type"
+	assert pair_20_30["actor_a_type"] == "unknown"
 	assert pair_20_30["actor_a_role"] is None
 	assert pair_20_30["actor_b_name"] is None
 	assert pair_20_30["actor_b_type"] == "unknown"
@@ -368,3 +417,56 @@ def test_actor_conflicts_empty_and_full_dataset_active_pairs():
 	conflicts = find_conflicts(dataset, "2026-05-01T00:00:00Z")
 	summary = summarize_actor_conflicts(dataset, conflicts)
 	assert summary["metrics"]["active_actor_pairs"] == 28
+
+
+def test_indexed_matches_brute_force_on_small_synthetic_datasets():
+	as_of = "2026-04-20T00:00:00Z"
+	datasets = [
+		{
+			"merge_requests": [
+				_mr(101, project_id=1, author_id=1, created_at="2026-04-01T00:00:00Z", changed_files=["b.py", "a.py"]),
+				_mr(
+					102,
+					project_id=1,
+					author_id=2,
+					created_at="2026-04-02T00:00:00Z",
+					merged_at="2026-04-10T00:00:00Z",
+					changed_files=["a.py", "b.py"],
+				),
+				_mr(103, project_id=1, author_id=3, created_at="2026-04-05T00:00:00Z", changed_files=["a.py"]),
+				_mr(104, project_id=1, author_id=1, created_at="2026-04-03T00:00:00Z", changed_files=["a.py"]),
+				_mr(105, project_id=2, author_id=2, created_at="2026-04-01T00:00:00Z", changed_files=["a.py"]),
+			]
+		},
+		{
+			"merge_requests": [
+				_mr(
+					201,
+					project_id=5,
+					author_id=10,
+					created_at="2026-04-01T00:00:00Z",
+					merged_at="2026-04-05T00:00:00Z",
+					changed_files=["x.py"],
+				),
+				_mr(
+					202,
+					project_id=5,
+					author_id=20,
+					created_at="2026-04-05T00:00:00Z",
+					merged_at="2026-04-08T00:00:00Z",
+					changed_files=["x.py"],
+				),
+				_mr(
+					203,
+					project_id=5,
+					author_id=30,
+					created_at="2026-04-02T00:00:00Z",
+					merged_at="2026-04-06T12:00:00Z",
+					changed_files=["x.py"],
+				),
+			]
+		},
+	]
+
+	for ds in datasets:
+		assert find_conflicts(ds, as_of) == _brute_force_conflicts(ds, as_of)

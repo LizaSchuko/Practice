@@ -8,6 +8,14 @@ from typing import Any
 from modules.analysis_data import read_analysis_dataset
 from modules.conflicts import _format_iso_utc, _parse_as_of_dt, _prepare_merge_requests, find_conflicts
 
+BASE_SYNTH_DT = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
+STEP_DELTA = timedelta(minutes=15)
+
+
+def synthetic_as_of(mr_count: int) -> str:
+	end_dt = BASE_SYNTH_DT + STEP_DELTA * mr_count + timedelta(hours=240)
+	return end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
 
 def brute_force_find_conflicts(dataset: dict[str, Any], as_of: str) -> dict[str, Any]:
 	as_of_dt = _parse_as_of_dt(as_of)
@@ -80,19 +88,23 @@ def brute_force_find_conflicts(dataset: dict[str, Any], as_of: str) -> dict[str,
 
 
 def make_synthetic_dataset(mr_count: int, mode: str) -> dict[str, Any]:
-	base_dt = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
 	mrs: list[dict[str, Any]] = []
 
 	if mode == "sparse":
-		projects_count = max(1, mr_count // 10)
+		projects_count = max(1, mr_count // 20)
 		for idx in range(mr_count):
 			mr_id = 10000 + idx
 			project_id = 1 + (idx % projects_count)
-			author_id = 1 + (idx % 25)
-			start = base_dt + timedelta(hours=idx * 3)
-			end = start + timedelta(hours=18)
-			file_a = f"pkg_{project_id}/mod_{idx // 2}.py"
-			file_b = f"pkg_{project_id}/extra_{idx}.py"
+			slot = idx % 10
+			author_id = 1 + (idx % 25) * 2 + (slot % 2)
+			start = BASE_SYNTH_DT + STEP_DELTA * idx
+			if slot in (0, 1):
+				first_file = f"pkg_{project_id}/spot_{idx // 10}.py"
+				end = start + timedelta(hours=3)
+			else:
+				first_file = f"pkg_{project_id}/unique_{idx}.py"
+				end = start + timedelta(minutes=10)
+			second_file = f"pkg_{project_id}/extra_{idx}.py"
 			mrs.append(
 				{
 					"id": mr_id,
@@ -103,7 +115,7 @@ def make_synthetic_dataset(mr_count: int, mode: str) -> dict[str, Any]:
 					"created_at": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
 					"merged_at": end.strftime("%Y-%m-%dT%H:%M:%SZ") if idx % 3 != 0 else None,
 					"closed_at": None,
-					"changed_files": [file_a, file_b],
+					"changed_files": [first_file, second_file],
 					"files_known": True,
 				}
 			)
@@ -114,7 +126,7 @@ def make_synthetic_dataset(mr_count: int, mode: str) -> dict[str, Any]:
 			mr_id = 20000 + idx
 			project_id = 1 + (idx % projects_count)
 			author_id = 1 + (idx % 20)
-			start = base_dt + timedelta(hours=idx % 48)
+			start = BASE_SYNTH_DT + timedelta(hours=idx % 48)
 			end = start + timedelta(hours=120)
 			hot_file = f"shared/hot_{idx % hot_pool_size}.py"
 			own_file = f"src/item_{idx}.py"
@@ -162,21 +174,21 @@ def run_benchmarks(as_of: str = "2026-05-01T00:00:00Z") -> None:
 	full_mrs = full_dataset.get("merge_requests", [])
 	base_240 = {"users": full_dataset.get("users", []), "merge_requests": full_mrs[:240]}
 
-	scenarios: list[tuple[str, int, dict[str, Any]]] = [
-		("full_240", len(base_240["merge_requests"]), base_240),
-		("sparse_500", 500, make_synthetic_dataset(500, "sparse")),
-		("hot_500", 500, make_synthetic_dataset(500, "hot_files")),
-		("sparse_1000", 1000, make_synthetic_dataset(1000, "sparse")),
-		("hot_1000", 1000, make_synthetic_dataset(1000, "hot_files")),
-		("sparse_5000", 5000, make_synthetic_dataset(5000, "sparse")),
-		("hot_5000", 5000, make_synthetic_dataset(5000, "hot_files")),
+	scenarios: list[tuple[str, int, str, dict[str, Any]]] = [
+		("full_240", len(base_240["merge_requests"]), as_of, base_240),
+		("sparse_500", 500, synthetic_as_of(500), make_synthetic_dataset(500, "sparse")),
+		("hot_500", 500, synthetic_as_of(500), make_synthetic_dataset(500, "hot_files")),
+		("sparse_1000", 1000, synthetic_as_of(1000), make_synthetic_dataset(1000, "sparse")),
+		("hot_1000", 1000, synthetic_as_of(1000), make_synthetic_dataset(1000, "hot_files")),
+		("sparse_5000", 5000, synthetic_as_of(5000), make_synthetic_dataset(5000, "sparse")),
+		("hot_5000", 5000, synthetic_as_of(5000), make_synthetic_dataset(5000, "hot_files")),
 	]
 
 	print(f"{'Сценарий':<14} | {'MR':>5} | {'Полный (мс)':>12} | {'Индекс (мс)':>12} | {'Ускорение':>10} | {'Совпадение':>10}")
 	print("-" * 78)
 
-	for label, count, ds in scenarios:
-		bf_s, opt_s, matched = _measure_pair(ds, as_of)
+	for label, count, eff_as_of, ds in scenarios:
+		bf_s, opt_s, matched = _measure_pair(ds, eff_as_of)
 		bf_ms = bf_s * 1000.0
 		opt_ms = opt_s * 1000.0
 		speedup = (bf_s / opt_s) if opt_s > 0 else float("inf")
