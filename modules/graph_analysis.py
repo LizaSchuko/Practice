@@ -22,14 +22,9 @@ def _get_mr_authors(dataset: dict) -> dict[int, int]:
 
     for mr in dataset["merge_requests"]:
         mr_id = mr.get("id")
-        author = mr.get("author")
+        author_id = mr.get("author_id")
 
-        if mr_id is None or not isinstance(author, dict):
-            continue
-
-        author_id = author.get("id")
-
-        if author_id is None:
+        if mr_id is None or author_id is None:
             continue
 
         mr_authors[mr_id] = author_id
