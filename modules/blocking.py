@@ -319,6 +319,7 @@ def find_blocking(
         "max_duration_hours": max_duration_hours,
     }
 
+
     return {
         "blockings": blockings,
         "metrics": metrics,
