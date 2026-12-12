@@ -68,7 +68,13 @@ def _describe_graph(
 
 def _find_cycles(graph: nx.DiGraph) -> list[list[int]]:
     """Поиск циклических зависимостей."""
-    ...
+    cycles = []
+    for cycle in nx.simple_cycles(graph):
+        min_id = min(cycle)
+        min_index = cycle.index(min_id)
+        normalized_cycle = cycle[min_index:] + cycle[:min_index]
+        cycles.append(normalized_cycle)
+    return sorted(cycles)
 
 
 def analyze_graph(
@@ -90,7 +96,7 @@ def analyze_graph(
     )
 
     cycles = _find_cycles(graph)
-
+    
     return {
         "nodes": nodes,
         "edges": edges,
