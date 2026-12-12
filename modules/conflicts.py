@@ -201,3 +201,187 @@ def find_conflicts(dataset: dict, as_of: str) -> dict:
             "conflicting_mr_count": len(conflicting_mr_ids),
         },
     }
+    
+def _build_users_index(dataset: Any) -> dict[Any, dict[str, Any]]:
+    users_by_id: dict[Any, dict[str, Any]] = {}
+    if not isinstance(dataset, dict):
+        return users_by_id
+    raw_users = dataset.get("users")
+    if not isinstance(raw_users, list):
+        return users_by_id
+    for user in raw_users:
+        if not isinstance(user, dict):
+            continue
+        user_id = user.get("id")
+        if user_id is None or user_id in users_by_id:
+            continue
+        users_by_id[user_id] = user
+    return users_by_id
+
+
+def _actor_profile(users_by_id: dict[Any, dict[str, Any]], actor_id: Any) -> dict[str, Any]:
+    user = users_by_id.get(actor_id)
+    if not isinstance(user, dict):
+        return {
+            "name": None,
+            "actor_type": "unknown",
+            "role": None,
+        }
+    name = user.get("name")
+    role = user.get("role")
+    raw_type = user.get("actor_type")
+    actor_type = raw_type if isinstance(raw_type, str) and raw_type.strip() else "unknown"
+    return {
+        "name": name if isinstance(name, str) and name.strip() else None,
+        "actor_type": actor_type,
+        "role": role if isinstance(role, str) and role.strip() else None,
+    }
+
+
+def summarize_actor_conflicts(dataset: dict, conflict_result: dict) -> dict:
+    users_by_id = _build_users_index(dataset)
+    raw_conflicts = conflict_result.get("conflicts") if isinstance(conflict_result, dict) else []
+    if not isinstance(raw_conflicts, list):
+        raw_conflicts = []
+
+    grouped: dict[tuple[Any, Any], dict[str, Any]] = {}
+
+    for item in raw_conflicts:
+        if not isinstance(item, dict):
+            continue
+        actor_1 = item.get("actor_a_id")
+        actor_2 = item.get("actor_b_id")
+        if actor_1 is None or actor_2 is None or actor_1 == actor_2:
+            continue
+
+        mr_a_id = item.get("mr_a_id")
+        mr_b_id = item.get("mr_b_id")
+        if actor_1 <= actor_2:
+            pair_key = (actor_1, actor_2)
+            pair_mr_a, pair_mr_b = mr_a_id, mr_b_id
+        else:
+            pair_key = (actor_2, actor_1)
+            pair_mr_a, pair_mr_b = mr_b_id, mr_a_id
+
+        entry = grouped.get(pair_key)
+        if entry is None:
+            entry = {
+                "total_conflicts": 0,
+                "active_conflicts": 0,
+                "resolved_conflicts": 0,
+                "max_overlap_hours": None,
+                "max_active_overlap_hours": None,
+                "project_ids": set(),
+                "mr_pairs": [],
+                "mr_pairs_seen": set(),
+                "shared_files_set": set(),
+            }
+            grouped[pair_key] = entry
+
+        is_active = bool(item.get("is_active"))
+        overlap_hours = item.get("overlap_hours")
+
+        entry["total_conflicts"] += 1
+        if is_active:
+            entry["active_conflicts"] += 1
+        else:
+            entry["resolved_conflicts"] += 1
+
+        if isinstance(overlap_hours, (int, float)):
+            hours_val = float(overlap_hours)
+            if entry["max_overlap_hours"] is None or hours_val > entry["max_overlap_hours"]:
+                entry["max_overlap_hours"] = hours_val
+            if is_active and (
+                entry["max_active_overlap_hours"] is None or hours_val > entry["max_active_overlap_hours"]
+            ):
+                entry["max_active_overlap_hours"] = hours_val
+
+        project_id = item.get("project_id")
+        if project_id is not None:
+            entry["project_ids"].add(project_id)
+
+        mr_pair_key = (pair_mr_a, pair_mr_b)
+        if mr_pair_key not in entry["mr_pairs_seen"]:
+            entry["mr_pairs_seen"].add(mr_pair_key)
+            entry["mr_pairs"].append({"mr_a_id": pair_mr_a, "mr_b_id": pair_mr_b})
+
+        shared_files = item.get("shared_files")
+        if isinstance(shared_files, list) and project_id is not None:
+            for file_path in shared_files:
+                if isinstance(file_path, str) and file_path:
+                    entry["shared_files_set"].add((project_id, file_path))
+
+    sorted_keys = sorted(
+        grouped.keys(),
+        key=lambda key: (
+            -grouped[key]["active_conflicts"],
+            -grouped[key]["total_conflicts"],
+            key[0],
+            key[1],
+        ),
+    )
+
+    actor_pairs: list[dict[str, Any]] = []
+    actors_in_conflicts: set[Any] = set()
+    actors_in_active_conflicts: set[Any] = set()
+    active_actor_pairs_count = 0
+
+    for actor_a_id, actor_b_id in sorted_keys:
+        data = grouped[(actor_a_id, actor_b_id)]
+        prof_a = _actor_profile(users_by_id, actor_a_id)
+        prof_b = _actor_profile(users_by_id, actor_b_id)
+
+        actors_in_conflicts.add(actor_a_id)
+        actors_in_conflicts.add(actor_b_id)
+        if data["active_conflicts"] > 0:
+            active_actor_pairs_count += 1
+            actors_in_active_conflicts.add(actor_a_id)
+            actors_in_active_conflicts.add(actor_b_id)
+
+        sorted_mr_pairs = sorted(
+            data["mr_pairs"],
+            key=lambda p: (
+                p["mr_a_id"] is None,
+                p["mr_a_id"],
+                p["mr_b_id"] is None,
+                p["mr_b_id"],
+            ),
+        )
+        sorted_shared_files = [
+            {"project_id": proj_id, "file_path": file_path}
+            for proj_id, file_path in sorted(
+                data["shared_files_set"],
+                key=lambda sf: (sf[0], sf[1]),
+            )
+        ]
+
+        actor_pairs.append(
+            {
+                "actor_a_id": actor_a_id,
+                "actor_b_id": actor_b_id,
+                "actor_a_name": prof_a["name"],
+                "actor_b_name": prof_b["name"],
+                "actor_a_type": prof_a["actor_type"],
+                "actor_b_type": prof_b["actor_type"],
+                "actor_a_role": prof_a["role"],
+                "actor_b_role": prof_b["role"],
+                "total_conflicts": data["total_conflicts"],
+                "active_conflicts": data["active_conflicts"],
+                "resolved_conflicts": data["resolved_conflicts"],
+                "max_overlap_hours": data["max_overlap_hours"],
+                "max_active_overlap_hours": data["max_active_overlap_hours"],
+                "project_ids": sorted(data["project_ids"]),
+                "mr_pairs": sorted_mr_pairs,
+                "shared_files": sorted_shared_files,
+            }
+        )
+
+    return {
+        "actor_pairs": actor_pairs,
+        "metrics": {
+            "total_actor_pairs": len(actor_pairs),
+            "active_actor_pairs": active_actor_pairs_count,
+            "actors_in_conflicts": len(actors_in_conflicts),
+            "actors_in_active_conflicts": len(actors_in_active_conflicts),
+        },
+    }

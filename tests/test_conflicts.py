@@ -6,7 +6,7 @@ import json
 import pytest
 
 from modules.analysis_data import read_analysis_dataset
-from modules.conflicts import find_conflicts
+from modules.conflicts import find_conflicts, summarize_actor_conflicts
 
 AS_OF = "2026-05-01T00:00:00Z"
 
@@ -254,3 +254,117 @@ def test_full_dataset_reference_metrics():
 		"active_conflicts": 49,
 		"conflicting_mr_count": 160,
 	}
+
+
+def test_actor_conflicts_grouping_order_durations_and_missing_fields():
+	dataset = {
+		"users": [
+			{"id": 1, "name": "Иван Петров", "actor_type": "human", "role": "Product Owner"},
+			{"id": 10, "name": "AI Frontend", "actor_type": "ai_agent", "role": "Frontend"},
+			{"id": 20, "name": "", "actor_type": "weird_type", "role": None},
+		],
+		"merge_requests": [
+			_mr(5001, project_id=101, author_id=1, created_at="2026-04-01T00:00:00Z", changed_files=["src/auth.py"]),
+			_mr(5002, project_id=101, author_id=10, created_at="2026-04-02T00:00:00Z", changed_files=["src/auth.py"]),
+			_mr(5010, project_id=102, author_id=10, created_at="2026-04-05T00:00:00Z", changed_files=["web/app.tsx"]),
+			_mr(5015, project_id=102, author_id=1, created_at="2026-04-08T00:00:00Z", changed_files=["web/app.tsx"]),
+			_mr(
+				5020,
+				project_id=101,
+				author_id=1,
+				created_at="2026-03-01T00:00:00Z",
+				merged_at="2026-03-05T00:00:00Z",
+				changed_files=["src/auth.py"],
+			),
+			_mr(
+				5025,
+				project_id=101,
+				author_id=10,
+				created_at="2026-03-01T00:00:00Z",
+				merged_at="2026-03-05T00:00:00Z",
+				changed_files=["src/auth.py"],
+			),
+			_mr(
+				6001,
+				project_id=103,
+				author_id=20,
+				created_at="2026-03-10T00:00:00Z",
+				merged_at="2026-03-12T00:00:00Z",
+				changed_files=["api/main.py"],
+			),
+			_mr(
+				6002,
+				project_id=103,
+				author_id=30,
+				created_at="2026-03-10T00:00:00Z",
+				merged_at="2026-03-11T00:00:00Z",
+				changed_files=["api/main.py"],
+			),
+		],
+	}
+
+	dataset_snap = copy.deepcopy(dataset)
+	conflicts = find_conflicts(dataset, "2026-04-11T00:00:00Z")
+	conflicts_snap = copy.deepcopy(conflicts)
+
+	summary = summarize_actor_conflicts(dataset, conflicts)
+
+	assert dataset == dataset_snap
+	assert conflicts == conflicts_snap
+	assert summary["metrics"] == {
+		"total_actor_pairs": 2,
+		"active_actor_pairs": 1,
+		"actors_in_conflicts": 4,
+		"actors_in_active_conflicts": 2,
+	}
+
+	pair_1_10 = summary["actor_pairs"][0]
+	assert pair_1_10["actor_a_id"] == 1
+	assert pair_1_10["actor_b_id"] == 10
+	assert pair_1_10["actor_a_name"] == "Иван Петров"
+	assert pair_1_10["actor_b_name"] == "AI Frontend"
+	assert pair_1_10["total_conflicts"] == 3
+	assert pair_1_10["active_conflicts"] == 2
+	assert pair_1_10["resolved_conflicts"] == 1
+	assert pair_1_10["max_overlap_hours"] == 216.0
+	assert pair_1_10["max_active_overlap_hours"] == 216.0
+	assert pair_1_10["project_ids"] == [101, 102]
+	assert pair_1_10["mr_pairs"] == [
+		{"mr_a_id": 5001, "mr_b_id": 5002},
+		{"mr_a_id": 5015, "mr_b_id": 5010},
+		{"mr_a_id": 5020, "mr_b_id": 5025},
+	]
+	assert pair_1_10["shared_files"] == [
+		{"project_id": 101, "file_path": "src/auth.py"},
+		{"project_id": 102, "file_path": "web/app.tsx"},
+	]
+
+	pair_20_30 = summary["actor_pairs"][1]
+	assert pair_20_30["actor_a_id"] == 20
+	assert pair_20_30["actor_b_id"] == 30
+	assert pair_20_30["actor_a_name"] is None
+	assert pair_20_30["actor_a_type"] == "weird_type"
+	assert pair_20_30["actor_a_role"] is None
+	assert pair_20_30["actor_b_name"] is None
+	assert pair_20_30["actor_b_type"] == "unknown"
+	assert pair_20_30["actor_b_role"] is None
+	assert pair_20_30["max_active_overlap_hours"] is None
+	assert json.loads(json.dumps(summary)) == summary
+
+
+def test_actor_conflicts_empty_and_full_dataset_active_pairs():
+	empty_summary = summarize_actor_conflicts({"users": []}, {"conflicts": []})
+	assert empty_summary == {
+		"actor_pairs": [],
+		"metrics": {
+			"total_actor_pairs": 0,
+			"active_actor_pairs": 0,
+			"actors_in_conflicts": 0,
+			"actors_in_active_conflicts": 0,
+		},
+	}
+
+	dataset = read_analysis_dataset()
+	conflicts = find_conflicts(dataset, "2026-05-01T00:00:00Z")
+	summary = summarize_actor_conflicts(dataset, conflicts)
+	assert summary["metrics"]["active_actor_pairs"] == 28
