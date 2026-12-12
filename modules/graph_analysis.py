@@ -35,7 +35,35 @@ def _describe_graph(
     active_pairs: set[tuple[int, int]]
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Анализ вершин, рёбер и поиск узких мест."""
-    ...
+    edges, nodes, bottlenecks = [], [], []
+    blocked_nodes = set()
+    blocked_counts = {}
+    for source, target in active_pairs:
+        if source != target:
+            blocked_counts[source] = blocked_counts.get(source, 0) + 1
+        blocked_nodes.add(target)
+    for node in sorted(graph.nodes):
+        blocked_count = blocked_counts.get(node, 0)
+        is_bottleneck = blocked_count >= MIN_DIRECTLY_BLOCKED
+        if is_bottleneck:
+            bottlenecks.append({
+                "mr_id": node,
+                "directly_blocked_count": blocked_count
+            })
+        nodes.append({
+            "id": node,
+            "is_blocked": node in blocked_nodes,
+            "is_bottleneck": is_bottleneck,
+            "in_degree": graph.in_degree(node),
+            "out_degree": graph.out_degree(node)
+        })
+    for source, target in sorted(graph.edges):
+        edges.append({
+            "source": source,
+            "target": target,
+            "is_blocking": (source, target) in active_pairs
+        })
+    return nodes, edges, bottlenecks
 
 
 def _find_cycles(graph: nx.DiGraph) -> list[list[int]]:
