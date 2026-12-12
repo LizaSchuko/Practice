@@ -149,6 +149,46 @@ def _iter_overlapping_pairs(prepared_mrs: list[dict[str, Any]]):
 
         yield mr_a, mr_b, shared_files, overlap_start, overlap_end
         
-def find_conflicts(data, as_of):
-    """См. docs/CONTRACT.md и ТЗ участника."""
-    raise NotImplementedError("Модуль ещё не реализован")
+def find_conflicts(data: Any, as_of: str = DEFAULT_AS_OF) -> dict[str, Any]:
+    as_of_dt = _parse_iso_dt(as_of) or _parse_iso_dt(DEFAULT_AS_OF)
+    assert as_of_dt is not None
+
+    prepared_mrs = _prepare_merge_requests(data, as_of_dt)
+    conflicts: list[dict[str, Any]] = []
+    conflicting_mr_ids: set[Any] = set()
+    active_count = 0
+
+    for mr_a, mr_b, shared_files, overlap_start, overlap_end in _iter_overlapping_pairs(prepared_mrs):
+        is_active = bool(mr_a["is_open_at_as_of"] and mr_b["is_open_at_as_of"])
+        if is_active:
+            active_count += 1
+
+        overlap_hours = round((overlap_end - overlap_start).total_seconds() / 3600.0, 6)
+        overlap_ended_at = None if is_active else _format_iso_utc(overlap_end)
+
+        conflicts.append(
+            {
+                "mr_a_id": mr_a["id"],
+                "mr_b_id": mr_b["id"],
+                "project_id": mr_a["project_id"],
+                "shared_files": shared_files,
+                "shared_file_count": len(shared_files),
+                "overlap_started_at": _format_iso_utc(overlap_start),
+                "overlap_ended_at": overlap_ended_at,
+                "overlap_hours": overlap_hours,
+                "is_active": is_active,
+            }
+        )
+        conflicting_mr_ids.add(mr_a["id"])
+        conflicting_mr_ids.add(mr_b["id"])
+
+    conflicts.sort(key=lambda item: (item["mr_a_id"], item["mr_b_id"], item["project_id"]))
+
+    return {
+        "conflicts": conflicts,
+        "metrics": {
+            "total_conflicts": len(conflicts),
+            "active_conflicts": active_count,
+            "conflicting_mr_count": len(conflicting_mr_ids),
+        },
+    }
