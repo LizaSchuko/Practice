@@ -5,6 +5,8 @@ import math
 
 MIN_DIRECTLY_BLOCKED = 2
 
+VALID_ACTOR_TYPES = {"human", "ai_agent", "unknown"}
+
 def _validate_threshold(threshold_hours: float) -> None:
     """Проверка корректности временного порога."""
     if (
@@ -15,6 +17,78 @@ def _validate_threshold(threshold_hours: float) -> None:
     ):
         raise ValueError("Порог должен быть конечным неотрицательным числом")
 
+
+def _get_mr_authors(dataset: dict) -> dict[int, int]:
+    """Сопоставление идентификаторов MR с идентификаторами авторов."""
+    mr_authors = {}
+
+    for mr in dataset["merge_requests"]:
+        mr_id = mr.get("id")
+        author = mr.get("author")
+
+        if mr_id is None or not isinstance(author, dict):
+            continue
+
+        author_id = author.get("id")
+
+        if author_id is None:
+            continue
+
+        mr_authors[mr_id] = author_id
+
+    return mr_authors
+
+def _build_actor_graph(
+    dataset: dict,
+    active_pairs: dict[tuple[int, int], float | None]
+) -> nx.DiGraph:
+    """Построение ориентированного графа акторов."""
+    actor_graph = nx.DiGraph()
+    mr_authors = _get_mr_authors(dataset)
+
+    for user in dataset["users"]:
+        actor_id = user.get("id")
+
+        if actor_id is None:
+            continue
+
+        actor_type = user.get("actor_type")
+        if actor_type not in VALID_ACTOR_TYPES:
+            actor_type = "unknown"
+
+        actor_graph.add_node(
+            actor_id,
+            name=user.get("name"),
+            actor_type=actor_type,
+            role=user.get("role")
+        )
+
+    for author_id in mr_authors.values():
+        if not actor_graph.has_node(author_id):
+            actor_graph.add_node(
+                author_id,
+                name=None,
+                actor_type="unknown",
+                role=None
+            )
+
+    for (blocker_id, blocked_id), duration in sorted(active_pairs.items()):
+        source = mr_authors.get(blocker_id)
+        target = mr_authors.get(blocked_id)
+
+        if source is None or target is None or source == target:
+            continue
+
+        if not actor_graph.has_edge(source, target):
+            actor_graph.add_edge(source, target, mr_pairs=[])
+
+        actor_graph.edges[source, target]["mr_pairs"].append({
+            "blocker_id": blocker_id,
+            "blocked_id": blocked_id,
+            "duration_hours": duration
+        })
+
+    return actor_graph
 
 def _build_graph(dependency_result: dict) -> nx.DiGraph:
     """Построение графа зависимостей."""
