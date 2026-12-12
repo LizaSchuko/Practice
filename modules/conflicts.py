@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import datetime, timezone
-from itertools import combinations
 from typing import Any
 
 from modules.analysis_data import normalize_datetime
@@ -60,15 +60,15 @@ def _deduplicate_mrs(merge_requests: list[Any]) -> list[dict[str, Any]]:
     return result
 
 
-def _prepare_merge_requests(dataset: Any, as_of_dt: datetime) -> list[dict[str, Any]]:
+def _prepare_merge_requests(dataset: Any, as_of_dt: datetime) -> dict[Any, dict[str, Any]]:
     if not isinstance(dataset, dict):
-        return []
+        return {}
     raw_mrs = dataset.get("merge_requests")
     if not isinstance(raw_mrs, list) or not raw_mrs:
-        return []
+        return {}
 
     mrs = _deduplicate_mrs(raw_mrs)
-    prepared: list[dict[str, Any]] = []
+    prepared_by_id: dict[Any, dict[str, Any]] = {}
 
     for mr in mrs:
         mr_id = mr.get("id")
@@ -101,54 +101,71 @@ def _prepare_merge_requests(dataset: Any, as_of_dt: datetime) -> list[dict[str, 
         end_dt = min(end_candidates) if end_candidates else as_of_dt
         is_open_at_as_of = not end_candidates
 
-        prepared.append(
-            {
-                "id": mr_id,
-                "project_id": project_id,
-                "author_id": author_id,
-                "start_dt": start_dt,
-                "end_dt": end_dt,
-                "is_open_at_as_of": is_open_at_as_of,
-                "files": files,
-            }
-        )
+        prepared_by_id[mr_id] = {
+            "id": mr_id,
+            "project_id": project_id,
+            "author_id": author_id,
+            "start_dt": start_dt,
+            "end_dt": end_dt,
+            "is_open_at_as_of": is_open_at_as_of,
+            "files": files,
+        }
 
-    return prepared
+    return prepared_by_id
 
 
-def _iter_overlapping_pairs(prepared_mrs: list[dict[str, Any]]):
-    for first, second in combinations(prepared_mrs, 2):
-        if first["project_id"] != second["project_id"]:
+def _build_project_file_index(prepared_by_id: dict[Any, dict[str, Any]]) -> dict[tuple[Any, str], list[Any]]:
+    index: dict[tuple[Any, str], list[Any]] = defaultdict(list)
+    for mr_id, mr in prepared_by_id.items():
+        project_id = mr["project_id"]
+        for file_path in mr["files"]:
+            index[(project_id, file_path)].append(mr_id)
+    return dict(index)
+
+
+def _iter_overlapping_pairs(prepared_by_id: dict[Any, dict[str, Any]]):
+    index = _build_project_file_index(prepared_by_id)
+    pair_files: dict[tuple[Any, Any], set[str]] = defaultdict(set)
+
+    for (_project_id, file_path), mr_ids in index.items():
+        count = len(mr_ids)
+        if count < 2:
             continue
-        if first["author_id"] == second["author_id"]:
+        for i in range(count):
+            id_i = mr_ids[i]
+            for j in range(i + 1, count):
+                id_j = mr_ids[j]
+                if id_i == id_j:
+                    continue
+                mr_a_id, mr_b_id = (id_i, id_j) if id_i < id_j else (id_j, id_i)
+                pair_files[(mr_a_id, mr_b_id)].add(file_path)
+
+    for (mr_a_id, mr_b_id), files_set in pair_files.items():
+        mr_a = prepared_by_id[mr_a_id]
+        mr_b = prepared_by_id[mr_b_id]
+
+        if mr_a["project_id"] != mr_b["project_id"]:
+            continue
+        if mr_a["author_id"] == mr_b["author_id"]:
             continue
 
-        shared_files = sorted(first["files"] & second["files"])
-        if not shared_files:
-            continue
-
-        overlap_start = max(first["start_dt"], second["start_dt"])
-        overlap_end = min(first["end_dt"], second["end_dt"])
+        overlap_start = max(mr_a["start_dt"], mr_b["start_dt"])
+        overlap_end = min(mr_a["end_dt"], mr_b["end_dt"])
         if not (overlap_start < overlap_end):
             continue
 
-        if first["id"] <= second["id"]:
-            mr_a, mr_b = first, second
-        else:
-            mr_a, mr_b = second, first
-
-        yield mr_a, mr_b, shared_files, overlap_start, overlap_end
+        yield mr_a, mr_b, sorted(files_set), overlap_start, overlap_end
 
 
 def find_conflicts(dataset: dict, as_of: str) -> dict:
     as_of_dt = _parse_as_of_dt(as_of)
 
-    prepared_mrs = _prepare_merge_requests(dataset, as_of_dt)
+    prepared_by_id = _prepare_merge_requests(dataset, as_of_dt)
     conflicts: list[dict[str, Any]] = []
     conflicting_mr_ids: set[Any] = set()
     active_count = 0
 
-    for mr_a, mr_b, shared_files, overlap_start, overlap_end in _iter_overlapping_pairs(prepared_mrs):
+    for mr_a, mr_b, shared_files, overlap_start, overlap_end in _iter_overlapping_pairs(prepared_by_id):
         is_active = bool(mr_a["is_open_at_as_of"] and mr_b["is_open_at_as_of"])
         if is_active:
             active_count += 1
