@@ -4,6 +4,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
+from itertools import combinations
+
 DEFAULT_AS_OF = "2026-05-01T00:00:00Z"
 
 
@@ -78,7 +80,75 @@ def _deduplicate_mrs(merge_requests: list[Any]) -> list[dict[str, Any]]:
         result.append(mr)
     return result
 
+def _prepare_merge_requests(data: Any, as_of_dt: datetime) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    raw_mrs = data.get("merge_requests")
+    if not isinstance(raw_mrs, list) or not raw_mrs:
+        return []
 
+    diffs_by_iid = _build_diffs_by_iid(data.get("diffs"))
+    mrs = _deduplicate_mrs(raw_mrs)
+    prepared: list[dict[str, Any]] = []
+
+    for mr in mrs:
+        mr_id = mr.get("id")
+        project_id = mr.get("project_id")
+        author_id = _extract_author_id(mr)
+        start_dt = _parse_iso_dt(mr.get("created_at"))
+        merged_dt = _parse_iso_dt(mr.get("merged_at"))
+        closed_dt = _parse_iso_dt(mr.get("closed_at"))
+        files = _extract_files(mr, diffs_by_iid)
+
+        if mr_id is None or project_id is None or author_id is None or start_dt is None:
+            continue
+        if not files:
+            continue
+        if start_dt > as_of_dt:
+            continue
+
+        end_candidates = [dt for dt in (merged_dt, closed_dt) if dt is not None and dt <= as_of_dt]
+        end_dt = min(end_candidates) if end_candidates else as_of_dt
+        is_open_at_as_of = not end_candidates
+
+        prepared.append(
+            {
+                "id": mr_id,
+                "project_id": project_id,
+                "author_id": author_id,
+                "start_dt": start_dt,
+                "end_dt": end_dt,
+                "is_open_at_as_of": is_open_at_as_of,
+                "files": files,
+            }
+        )
+
+    return prepared
+
+
+def _iter_overlapping_pairs(prepared_mrs: list[dict[str, Any]]):
+    for first, second in combinations(prepared_mrs, 2):
+        if first["project_id"] != second["project_id"]:
+            continue
+        if first["author_id"] == second["author_id"]:
+            continue
+
+        shared_files = sorted(first["files"] & second["files"])
+        if not shared_files:
+            continue
+
+        overlap_start = max(first["start_dt"], second["start_dt"])
+        overlap_end = min(first["end_dt"], second["end_dt"])
+        if not (overlap_start < overlap_end):
+            continue
+
+        if first["id"] <= second["id"]:
+            mr_a, mr_b = first, second
+        else:
+            mr_a, mr_b = second, first
+
+        yield mr_a, mr_b, shared_files, overlap_start, overlap_end
+        
 def find_conflicts(data, as_of):
     """См. docs/CONTRACT.md и ТЗ участника."""
     raise NotImplementedError("Модуль ещё не реализован")
