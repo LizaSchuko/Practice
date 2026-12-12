@@ -216,6 +216,22 @@ def _collect_active_pairs(
 
     return active_pairs
 
+def _get_dependency_metrics(
+    graph: nx.DiGraph,
+    node: int
+) -> dict:
+    """Расчёт прямых и косвенных зависимостей MR."""
+    direct = set(graph.successors(node))
+    direct.discard(node)
+
+    reachable = nx.descendants(graph, node)
+
+    return {
+        "directly_dependent_count": len(direct),
+        "transitively_dependent_count": len(reachable),
+        "indirectly_dependent_count": len(reachable - direct),
+        "transitively_dependent_ids": sorted(reachable)
+    }
 
 def _describe_graph(
     graph: nx.DiGraph,
@@ -246,6 +262,7 @@ def _describe_graph(
         blocked_count = blocked_counts.get(node, 0)
         is_bottleneck = node in bottleneck_ids
 
+        dependency_metrics = _get_dependency_metrics(graph, node)
         if is_bottleneck:
             bottlenecks.append({
                 "mr_id": node,
@@ -258,7 +275,8 @@ def _describe_graph(
             "is_bottleneck": is_bottleneck,
             "in_degree": graph.in_degree(node),
             "out_degree": graph.out_degree(node),
-            "directly_blocked_count": blocked_count
+            "directly_blocked_count": blocked_count,
+            **dependency_metrics
         })
 
     for source, target in sorted(graph.edges):
