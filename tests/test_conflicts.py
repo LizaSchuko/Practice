@@ -229,7 +229,7 @@ def test_time_boundaries_after_as_of_exact_end_touching_and_fractional_hours():
 	assert c_3_4["is_active"] is True
 	assert c_3_4["overlap_started_at"] == "2026-04-12T00:00:00Z"
 	assert c_3_4["overlap_ended_at"] is None
-	assert c_3_4["overlap_hours"] == pytest.approx(552.0)
+	assert c_3_4["overlap_hours"] == pytest.approx(456.0)
 
 	c_3_5 = by_pair[(3, 5)]
 	assert c_3_5["is_active"] is False
@@ -241,6 +241,66 @@ def test_time_boundaries_after_as_of_exact_end_touching_and_fractional_hours():
 	assert c_6_7["overlap_started_at"] == "2026-04-01T00:30:00Z"
 	assert c_6_7["overlap_ended_at"] == "2026-04-01T02:00:00Z"
 	assert c_6_7["overlap_hours"] == pytest.approx(1.5)
+
+
+def test_historical_as_of_created_after_closed_after_and_exact_hours():
+	dataset = {
+		"merge_requests": [
+			# Созданы 1 апреля, смержены 10 апреля:
+			# - к 3 апреля: пересечение с 1 по 3 апреля = 48.0 ч, активно на 3 апреля
+			# - к 30 марта: ещё не созданы -> конфликта нет
+			_mr(
+				1,
+				project_id=10,
+				author_id=101,
+				created_at="2026-04-01T00:00:00Z",
+				merged_at="2026-04-10T00:00:00Z",
+				changed_files=["src/hist.py"],
+			),
+			_mr(
+				2,
+				project_id=10,
+				author_id=102,
+				created_at="2026-04-01T00:00:00Z",
+				merged_at="2026-04-10T00:00:00Z",
+				changed_files=["src/hist.py"],
+			),
+			# Созданы после as_of (2026-04-03), но имеют даты завершения -> должны исключаться
+			_mr(
+				3,
+				project_id=20,
+				author_id=201,
+				created_at="2026-04-05T00:00:00Z",
+				merged_at="2026-04-08T00:00:00Z",
+				changed_files=["src/future.py"],
+			),
+			_mr(
+				4,
+				project_id=20,
+				author_id=202,
+				created_at="2026-04-06T00:00:00Z",
+				closed_at="2026-04-09T00:00:00Z",
+				changed_files=["src/future.py"],
+			),
+		]
+	}
+
+	on_march_30 = find_conflicts(dataset, "2026-03-30T00:00:00Z")
+	assert on_march_30["conflicts"] == []
+	assert on_march_30["metrics"]["total_conflicts"] == 0
+
+	on_april_3 = find_conflicts(dataset, "2026-04-03T00:00:00Z")
+	assert on_april_3["metrics"] == {
+		"total_conflicts": 1,
+		"active_conflicts": 1,
+		"conflicting_mr_count": 2,
+	}
+	c = on_april_3["conflicts"][0]
+	assert (c["mr_a_id"], c["mr_b_id"]) == (1, 2)
+	assert c["overlap_started_at"] == "2026-04-01T00:00:00Z"
+	assert c["overlap_ended_at"] is None
+	assert c["overlap_hours"] == pytest.approx(48.0)
+	assert c["is_active"] is True
 
 
 def test_normalized_fields_unknown_actor_and_ignored_raw_diffs():

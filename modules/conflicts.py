@@ -81,6 +81,10 @@ def _prepare_merge_requests(dataset: dict[str, Any], as_of_dt: datetime) -> dict
 		if created_dt is None:
 			continue
 
+		# MR, созданный в момент анализа или позже, на момент as_of ещё не существовал
+		if created_dt >= as_of_dt:
+			continue
+
 		merged_dt = _parse_optional_dt(mr.get("merged_at"))
 		closed_dt = _parse_optional_dt(mr.get("closed_at"))
 
@@ -88,7 +92,7 @@ def _prepare_merge_requests(dataset: dict[str, Any], as_of_dt: datetime) -> dict
 		earliest_close_dt = min(closed_candidates) if closed_candidates else None
 
 		if earliest_close_dt is not None:
-			end_dt = earliest_close_dt
+			end_dt = min(earliest_close_dt, as_of_dt)
 			is_open_at_as_of = as_of_dt < earliest_close_dt
 		else:
 			end_dt = as_of_dt
@@ -343,4 +347,3 @@ def summarize_actor_conflicts(dataset: dict[str, Any], conflict_result: dict[str
 			"actors_in_active_conflicts": len(actors_in_active),
 		},
 	}
- 

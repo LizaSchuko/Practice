@@ -91,20 +91,31 @@ def make_synthetic_dataset(mr_count: int, mode: str) -> dict[str, Any]:
 	mrs: list[dict[str, Any]] = []
 
 	if mode == "sparse":
-		projects_count = max(1, mr_count // 20)
+		projects_count = max(1, mr_count // 25)
 		for idx in range(mr_count):
 			mr_id = 10000 + idx
 			project_id = 1 + (idx % projects_count)
-			slot = idx % 10
-			author_id = 1 + (idx % 25) * 2 + (slot % 2)
+			in_proj_idx = idx // projects_count
+			pair_idx = in_proj_idx // 2
+			slot = in_proj_idx % 2
 			start = BASE_SYNTH_DT + STEP_DELTA * idx
-			if slot in (0, 1):
-				first_file = f"pkg_{project_id}/spot_{idx // 10}.py"
-				end = start + timedelta(hours=3)
+
+			if pair_idx % 8 == 0:
+				# Небольшая доля пар в одном проекте с разными авторами, общим файлом и пересечением
+				author_id = 100 + pair_idx * 10 + slot
+				first_file = f"proj_{project_id}/spot_{pair_idx}.py"
+				if slot == 0:
+					start = start + timedelta(hours=1)
+					end = start + timedelta(hours=3)
+				else:
+					start = start + timedelta(hours=1, minutes=30)
+					end = start + timedelta(hours=3)
 			else:
-				first_file = f"pkg_{project_id}/unique_{idx}.py"
+				author_id = 1 + (idx % 50)
+				first_file = f"proj_{project_id}/unique_{idx}.py"
 				end = start + timedelta(minutes=10)
-			second_file = f"pkg_{project_id}/extra_{idx}.py"
+
+			second_file = f"proj_{project_id}/extra_{idx}.py"
 			mrs.append(
 				{
 					"id": mr_id,
