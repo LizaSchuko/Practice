@@ -1,70 +1,49 @@
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import datetime, timezone
+from itertools import combinations
 from typing import Any
 
-from itertools import combinations
-
-DEFAULT_AS_OF = "2026-05-01T00:00:00Z"
+from modules.analysis_data import normalize_datetime
 
 
 def _parse_iso_dt(value: Any) -> datetime | None:
+    if value is None:
+        return None
     if not isinstance(value, str) or not value.strip():
-        return None
-    normalized = value.strip()
-    if normalized.endswith("Z"):
-        normalized = normalized[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(normalized)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
+        raise ValueError(f"Invalid datetime value: {value!r}")
+    normalized = normalize_datetime(value.strip())
+    if normalized is None:
+        raise ValueError(f"Invalid datetime value: {value!r}")
+    if isinstance(normalized, datetime):
+        dt = normalized
+    elif isinstance(normalized, str):
+        candidate = normalized.strip()
+        if candidate.endswith("Z"):
+            candidate = candidate[:-1] + "+00:00"
+        dt = datetime.fromisoformat(candidate)
+    else:
+        raise ValueError(f"Unsupported normalized datetime type: {type(normalized)!r}")
+
+    if dt.tzinfo is None or dt.tzinfo.utcoffset(dt) is None:
+        raise ValueError(f"Datetime must include timezone offset: {value!r}")
     return dt.astimezone(timezone.utc)
+
+
+def _parse_as_of_dt(as_of: Any) -> datetime:
+    if as_of is None:
+        raise ValueError("as_of must not be None")
+    if not isinstance(as_of, str) or not as_of.strip():
+        raise ValueError(f"Invalid as_of value: {as_of!r}")
+    parsed = _parse_iso_dt(as_of)
+    if parsed is None:
+        raise ValueError(f"Invalid as_of value: {as_of!r}")
+    return parsed
 
 
 def _format_iso_utc(dt: datetime) -> str:
     utc_dt = dt.astimezone(timezone.utc)
     return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _extract_author_id(mr: dict[str, Any]) -> Any:
-    if "author_id" in mr and mr["author_id"] is not None:
-        return mr["author_id"]
-    author = mr.get("author")
-    if isinstance(author, dict) and author.get("id") is not None:
-        return author.get("id")
-    return None
-
-
-def _build_diffs_by_iid(diffs: Any) -> dict[Any, set[str]]:
-    by_iid: dict[Any, set[str]] = defaultdict(set)
-    if not isinstance(diffs, list):
-        return {}
-    for item in diffs:
-        if not isinstance(item, dict):
-            continue
-        iid = item.get("mr_iid")
-        file_path = item.get("file_path")
-        if iid is not None and isinstance(file_path, str) and file_path:
-            by_iid[iid].add(file_path)
-    return dict(by_iid)
-
-
-def _extract_files(mr: dict[str, Any], diffs_by_iid: dict[Any, set[str]]) -> set[str]:
-    raw_files = mr.get("changed_files")
-    if raw_files is None:
-        raw_files = mr.get("files")
-    if isinstance(raw_files, list):
-        files = {path for path in raw_files if isinstance(path, str) and path}
-        if files:
-            return files
-
-    iid = mr.get("iid")
-    if iid is not None and iid in diffs_by_iid:
-        return set(diffs_by_iid[iid])
-    return set()
 
 
 def _deduplicate_mrs(merge_requests: list[Any]) -> list[dict[str, Any]]:
@@ -80,32 +59,43 @@ def _deduplicate_mrs(merge_requests: list[Any]) -> list[dict[str, Any]]:
         result.append(mr)
     return result
 
-def _prepare_merge_requests(data: Any, as_of_dt: datetime) -> list[dict[str, Any]]:
-    if not isinstance(data, dict):
+
+def _prepare_merge_requests(dataset: Any, as_of_dt: datetime) -> list[dict[str, Any]]:
+    if not isinstance(dataset, dict):
         return []
-    raw_mrs = data.get("merge_requests")
+    raw_mrs = dataset.get("merge_requests")
     if not isinstance(raw_mrs, list) or not raw_mrs:
         return []
 
-    diffs_by_iid = _build_diffs_by_iid(data.get("diffs"))
     mrs = _deduplicate_mrs(raw_mrs)
     prepared: list[dict[str, Any]] = []
 
     for mr in mrs:
         mr_id = mr.get("id")
         project_id = mr.get("project_id")
-        author_id = _extract_author_id(mr)
-        start_dt = _parse_iso_dt(mr.get("created_at"))
-        merged_dt = _parse_iso_dt(mr.get("merged_at"))
-        closed_dt = _parse_iso_dt(mr.get("closed_at"))
-        files = _extract_files(mr, diffs_by_iid)
+        author_id = mr.get("author_id")
+        files_known = mr.get("files_known")
+        raw_files = mr.get("changed_files")
 
-        if mr_id is None or project_id is None or author_id is None or start_dt is None:
+        if mr_id is None or project_id is None or author_id is None:
             continue
+        if files_known is False:
+            continue
+        if not isinstance(raw_files, list):
+            continue
+
+        files = {path for path in raw_files if isinstance(path, str) and path}
         if not files:
+            continue
+
+        start_dt = _parse_iso_dt(mr.get("created_at"))
+        if start_dt is None:
             continue
         if start_dt > as_of_dt:
             continue
+
+        merged_dt = _parse_iso_dt(mr.get("merged_at"))
+        closed_dt = _parse_iso_dt(mr.get("closed_at"))
 
         end_candidates = [dt for dt in (merged_dt, closed_dt) if dt is not None and dt <= as_of_dt]
         end_dt = min(end_candidates) if end_candidates else as_of_dt
@@ -148,12 +138,12 @@ def _iter_overlapping_pairs(prepared_mrs: list[dict[str, Any]]):
             mr_a, mr_b = second, first
 
         yield mr_a, mr_b, shared_files, overlap_start, overlap_end
-        
-def find_conflicts(data: Any, as_of: str = DEFAULT_AS_OF) -> dict[str, Any]:
-    as_of_dt = _parse_iso_dt(as_of) or _parse_iso_dt(DEFAULT_AS_OF)
-    assert as_of_dt is not None
 
-    prepared_mrs = _prepare_merge_requests(data, as_of_dt)
+
+def find_conflicts(dataset: dict, as_of: str) -> dict:
+    as_of_dt = _parse_as_of_dt(as_of)
+
+    prepared_mrs = _prepare_merge_requests(dataset, as_of_dt)
     conflicts: list[dict[str, Any]] = []
     conflicting_mr_ids: set[Any] = set()
     active_count = 0
@@ -170,6 +160,8 @@ def find_conflicts(data: Any, as_of: str = DEFAULT_AS_OF) -> dict[str, Any]:
             {
                 "mr_a_id": mr_a["id"],
                 "mr_b_id": mr_b["id"],
+                "actor_a_id": mr_a["author_id"],
+                "actor_b_id": mr_b["author_id"],
                 "project_id": mr_a["project_id"],
                 "shared_files": shared_files,
                 "shared_file_count": len(shared_files),
