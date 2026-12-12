@@ -1,5 +1,6 @@
-import networkx as nx
 import math
+
+import networkx as nx
 
 
 VALID_ACTOR_TYPES = {"human", "ai_agent", "unknown"}
@@ -34,6 +35,7 @@ def _get_mr_authors(dataset: dict) -> dict[int, int]:
         mr_authors[mr_id] = author_id
 
     return mr_authors
+
 
 def _build_actor_graph(
     dataset: dict,
@@ -175,6 +177,7 @@ def _describe_actor_graph(
 
     return actor_nodes, actor_edges, actor_bottlenecks
 
+
 def _build_graph(dependency_result: dict) -> nx.DiGraph:
     """Построение графа зависимостей."""
     graph = nx.DiGraph()
@@ -216,6 +219,7 @@ def _collect_active_pairs(
 
     return active_pairs
 
+
 def _get_dependency_metrics(
     graph: nx.DiGraph,
     node: int
@@ -232,6 +236,7 @@ def _get_dependency_metrics(
         "indirectly_dependent_count": len(reachable - direct),
         "transitively_dependent_ids": sorted(reachable)
     }
+
 
 def _describe_graph(
     graph: nx.DiGraph,
@@ -288,6 +293,7 @@ def _describe_graph(
 
     return nodes, edges, bottlenecks
 
+
 def _find_cycles(graph: nx.DiGraph) -> list[list[int]]:
     """Поиск циклических зависимостей."""
     cycles = []
@@ -297,6 +303,22 @@ def _find_cycles(graph: nx.DiGraph) -> list[list[int]]:
         normalized_cycle = cycle[min_index:] + cycle[:min_index]
         cycles.append(normalized_cycle)
     return sorted(cycles)
+
+
+def _find_cyclic_components(graph: nx.DiGraph) -> list[list[int]]:
+    """Поиск компонент сильной связности, содержащих циклы."""
+    components = []
+
+    for component in nx.strongly_connected_components(graph):
+        if len(component) == 1:
+            node = next(iter(component))
+
+            if not graph.has_edge(node, node):
+                continue
+
+        components.append(sorted(component))
+
+    return sorted(components)
 
 
 def analyze_graph(
@@ -323,6 +345,8 @@ def analyze_graph(
 
     cycles = _find_cycles(graph)
 
+    cyclic_components = _find_cyclic_components(graph)
+
     actor_graph = _build_actor_graph(
         dataset,
         active_pairs
@@ -341,6 +365,7 @@ def analyze_graph(
         "nodes": nodes,
         "edges": edges,
         "cycles": cycles,
+        "cyclic_components": cyclic_components,
         "bottlenecks": bottlenecks,
         "actor_nodes": actor_nodes,
         "actor_edges": actor_edges,
@@ -357,4 +382,5 @@ def analyze_graph(
             "blocked_actor_count": blocked_actor_count
         }
     }
+
 
