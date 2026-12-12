@@ -1,7 +1,19 @@
 import networkx as nx
+import math
+
 
 
 MIN_DIRECTLY_BLOCKED = 2
+
+def _validate_threshold(threshold_hours: float) -> None:
+    """Проверка корректности временного порога."""
+    if (
+        isinstance(threshold_hours, bool)
+        or not isinstance(threshold_hours, (int, float))
+        or (isinstance(threshold_hours, float) and not math.isfinite(threshold_hours))
+        or threshold_hours < 0
+    ):
+        raise ValueError("Порог должен быть конечным неотрицательным числом")
 
 
 def _build_graph(dependency_result: dict) -> nx.DiGraph:
@@ -19,20 +31,36 @@ def _build_graph(dependency_result: dict) -> nx.DiGraph:
 def _collect_active_pairs(
     graph: nx.DiGraph,
     blocking_result: dict
-) -> set[tuple[int, int]]:
-    """Получение уникальных активных блокировок."""
-    active_pairs = set()
-    for one_blocking in blocking_result["blockings"]:
-        blocker = one_blocking["blocker_id"]
-        blocked = one_blocking["blocked_id"]
-        if one_blocking["is_active"] and graph.has_edge(blocker, blocked):
-            active_pairs.add((blocker, blocked))
+) -> dict[tuple[int, int], float | None]:
+    """Получение уникальных активных блокировок и их длительностей."""
+    active_pairs = {}
+
+    for blocking in blocking_result["blockings"]:
+        if not blocking["is_active"]:
+            continue
+
+        source = blocking["blocker_id"]
+        target = blocking["blocked_id"]
+
+        if not graph.has_edge(source, target):
+            continue
+
+        pair = (source, target)
+        duration = blocking.get("duration_hours")
+
+        if pair not in active_pairs:
+            active_pairs[pair] = duration
+        elif duration is not None:
+            current_duration = active_pairs[pair]
+            if current_duration is None or duration > current_duration:
+                active_pairs[pair] = duration
+
     return active_pairs
 
 
 def _describe_graph(
     graph: nx.DiGraph,
-    active_pairs: set[tuple[int, int]]
+    active_pairs: dict[tuple[int, int], float | None]
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Анализ вершин, рёбер и поиск узких мест."""
     edges, nodes, bottlenecks = [], [], []
@@ -78,11 +106,13 @@ def _find_cycles(graph: nx.DiGraph) -> list[list[int]]:
 
 
 def analyze_graph(
+    dataset: dict,
     dependency_result: dict,
-    blocking_result: dict
+    blocking_result: dict,
+    threshold_hours: float
 ) -> dict:
     """Основная функция модуля."""
-
+    _validate_threshold(threshold_hours)
     graph = _build_graph(dependency_result)
 
     active_pairs = _collect_active_pairs(
