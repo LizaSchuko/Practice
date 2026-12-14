@@ -118,7 +118,15 @@ def test_creation_time_estimate_does_not_override_note_timestamp():
     assert result["blockings"][0]["time_basis"] == "note_timestamp"
 
 
-def test_unknown_start_is_not_counted_as_blocking():
+@pytest.mark.parametrize(
+    "time_basis",
+    [
+        "unknown",
+        "note_timestamp",
+        "creation_time_estimate",
+    ],
+)
+def test_unknown_start_is_not_counted_as_blocking(time_basis):
     dataset = make_dataset(
         make_mr(1, "2024-12-01T00:00:00Z"),
         make_mr(2, "2024-12-01T00:00:00Z"),
@@ -127,7 +135,7 @@ def test_unknown_start_is_not_counted_as_blocking():
     dependencies = [
         make_dep(
             detected_at=None,
-            time_basis="unknown",
+            time_basis=time_basis,
         )
     ]
 
@@ -139,7 +147,8 @@ def test_unknown_start_is_not_counted_as_blocking():
     assert result["metrics"]["blocked_mr_count"] == 0
 
     assert any(
-        "не удалось установить начало блокировки" in warning.lower()
+        "не удалось установить начало блокировки"
+        in warning.lower()
         for warning in result["warnings"]
     )
 

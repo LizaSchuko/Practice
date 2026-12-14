@@ -431,65 +431,13 @@ def find_blocking(
         ):
             continue
 
-        # Проверка необходимых дат начала
+            # Проверка необходимых дат начала
         if start_at is None:
-
-            # Проверяем, подтверждается ли существование блокировки
-            # на дату анализа.
-            blocker_open = mr_is_open(blocker, as_of_data)
-            blocked_open = mr_is_open(blocked, as_of_data)
-
-            if (
-                    detected_at is None
-                    and dep.get("time_basis") in (
-                            "note_timestamp",
-                            "creation_time_estimate",
-                    )
-                    and blocker_open
-                    and blocked_open
-                    and blocker.get("state") == "opened"
-                    and blocked.get("state") == "opened"
-            ):
-                status = "active"
-                is_active = True
-                duration_hours = None
-                threshold_exceeded = None
-                end_at = None
-
-                warnings.append(
-                    f"Подтверждена активная блокировка "
-                    f"{blocker_id}->{blocked_id}, "
-                    f"но неизвестна дата начала"
-                )
-
-                record = {
-                    "blocker_id": blocker_id,
-                    "blocked_id": blocked_id,
-                    "started_at": None,
-                    "ended_at": None,
-                    "time_basis": dep["time_basis"],
-                    "duration_hours": None,
-                    "is_active": True,
-                    "threshold_exceeded": None,
-                    "status": "active",
-                    "blocker_actor_id": blocker_actor,
-                    "blocked_actor_id": blocked_actor,
-                    "blocker_actor_type": blocker_actor_type,
-                    "blocked_actor_type": blocked_actor_type,
-                    "blocker_actor_role": blocker_actor_role,
-                    "blocked_actor_role": blocked_actor_role,
-                    "sources": sources,
-                }
-
-                blockings.append(record)
-
-            else:
-                warnings.append(
-                    f"Не удалось установить начало блокировки "
-                    f"{blocker_id}->{blocked_id}; "
-                    f"зависимость исключена из статистики"
-                )
-
+            warnings.append(
+                f"Не удалось установить начало блокировки "
+                f"{blocker_id}->{blocked_id}; "
+                f"зависимость исключена из статистики"
+            )
             continue
 
         else:
