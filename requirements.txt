@@ -2,3 +2,8 @@ streamlit
 networkx
 plotly
 pytest
+sqlalchemy>=2.0,<3.0
+psycopg[binary]
+alembic
+python-dotenv
+argon2-cffi
