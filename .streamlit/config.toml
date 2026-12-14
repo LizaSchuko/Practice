@@ -32,4 +32,4 @@ secondaryBackgroundColor = "#35304C"
 [browser]
 gatherUsageStats = false
 [client]
-toolbarMode = "minimal"
+toolbarMode = "viewer"
