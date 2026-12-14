@@ -724,3 +724,40 @@ def test_dependency_sort_key_edge_cases():
     # Зафиксируйте согласованное поведение (не падает / стабильно).
     result = sorted(deps, key=dependency_sort_key)
     assert len(result) == 3
+
+def test_blocker_closed_without_merge_and_unknown_close_date_stays_active():
+    dataset = make_dataset(
+        make_mr(
+            1,
+            "2024-12-01T00:00:00Z",
+            state="closed",
+            closed_at=None,          # дата закрытия неизвестна
+            merged_at=None,          # и не смержен
+        ),
+        make_mr(2, "2024-12-02T00:00:00Z"),  # зависимый MR открыт
+    )
+
+    result = run(dataset, [
+        make_dep(detected_at="2024-12-03T00:00:00Z")
+    ])
+
+    assert len(result["blockings"]) == 1
+    blocking = result["blockings"][0]
+
+    # Блокировка не должна завершаться только из-за state="closed"
+    # без известной даты закрытия.
+    assert blocking["is_active"] is True
+    assert blocking["status"] == "closed_unmerged"
+    assert blocking["ended_at"] is None
+
+    # duration_hours должно считаться от started_at до as_of,
+    # а не быть None.
+    assert blocking["duration_hours"] is not None
+    assert blocking["duration_hours"] > 0
+
+    # Проверим, что длительность посчитана именно до AS_OF.
+    from datetime import datetime, timezone
+    started = datetime(2024, 12, 3, tzinfo=timezone.utc)
+    as_of = datetime(2025, 2, 1, 12, tzinfo=timezone.utc)
+    expected_hours = (as_of - started).total_seconds() / 3600
+    assert blocking["duration_hours"] == pytest.approx(expected_hours)

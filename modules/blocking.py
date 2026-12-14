@@ -139,7 +139,12 @@ def mr_closed_without_merge(
 
     closed_at = parse_data(mr.get("closed_at"))
 
-    return closed_at is not None and closed_at <= as_of
+    if closed_at is not None:
+        return closed_at <= as_of
+
+    # Если state указывает на закрытие, но дата неизвестна,
+    # считаем MR закрытым без мержа.
+    return mr.get("state") == "closed"
 
 def mr_is_open(
         mr: Optional[dict],
@@ -270,12 +275,6 @@ def find_blocking(
         if time_basis == "unknown":
             detected_at = None
 
-        if time_basis not in (
-                "note_timestamp",
-                "creation_time_estimate",
-                "unknown",
-        ):
-            time_basis = "unknown"
 
         # Нормализация evidence
         evidence = dep.get("evidence")
@@ -434,12 +433,63 @@ def find_blocking(
 
         # Проверка необходимых дат начала
         if start_at is None:
-            warnings.append(
-                f"Не удалось установить начало блокировки "
-                f"{blocker_id}->{blocked_id}: "
-                f"отсутствует одна или несколько необходимых дат; "
-                f"зависимость исключена из статистики"
-            )
+
+            # Проверяем, подтверждается ли существование блокировки
+            # на дату анализа.
+            blocker_open = mr_is_open(blocker, as_of_data)
+            blocked_open = mr_is_open(blocked, as_of_data)
+
+            if (
+                    detected_at is None
+                    and dep.get("time_basis") in (
+                            "note_timestamp",
+                            "creation_time_estimate",
+                    )
+                    and blocker_open
+                    and blocked_open
+                    and blocker.get("state") == "opened"
+                    and blocked.get("state") == "opened"
+            ):
+                status = "active"
+                is_active = True
+                duration_hours = None
+                threshold_exceeded = None
+                end_at = None
+
+                warnings.append(
+                    f"Подтверждена активная блокировка "
+                    f"{blocker_id}->{blocked_id}, "
+                    f"но неизвестна дата начала"
+                )
+
+                record = {
+                    "blocker_id": blocker_id,
+                    "blocked_id": blocked_id,
+                    "started_at": None,
+                    "ended_at": None,
+                    "time_basis": dep["time_basis"],
+                    "duration_hours": None,
+                    "is_active": True,
+                    "threshold_exceeded": None,
+                    "status": "active",
+                    "blocker_actor_id": blocker_actor,
+                    "blocked_actor_id": blocked_actor,
+                    "blocker_actor_type": blocker_actor_type,
+                    "blocked_actor_type": blocked_actor_type,
+                    "blocker_actor_role": blocker_actor_role,
+                    "blocked_actor_role": blocked_actor_role,
+                    "sources": sources,
+                }
+
+                blockings.append(record)
+
+            else:
+                warnings.append(
+                    f"Не удалось установить начало блокировки "
+                    f"{blocker_id}->{blocked_id}; "
+                    f"зависимость исключена из статистики"
+                )
+
             continue
 
         else:
@@ -550,10 +600,24 @@ def find_blocking(
                     unknown_end = True
 
                 if unknown_end:
-                    status = "unknown"
                     duration_hours = None
-                    is_active = False
                     threshold_exceeded = None
+
+                    # Блокировщик закрыт без мержа,
+                    # но дата закрытия неизвестна.
+                    if (
+                            blocker.get("state") == "closed"
+                            and blocker.get("closed_at") is None
+                            and not blocker_merged
+                            and mr_is_open(blocked, as_of_data)
+                    ):
+                        status = "closed_unmerged"
+                        is_active = True
+                        end_at = None
+
+                    else:
+                        status = "unknown"
+                        is_active = False
 
                 else:
                     # Конец = min(as_of, merged блокировщика,
