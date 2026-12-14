@@ -770,3 +770,31 @@ def test_blocker_closed_without_merge_and_unknown_close_date_stays_active():
     as_of = datetime(2025, 2, 1, 12, tzinfo=timezone.utc)
     expected_hours = (as_of - started).total_seconds() / 3600
     assert blocking["duration_hours"] == pytest.approx(expected_hours)
+
+def test_full_dataset_blocking_metrics():
+    from modules.analysis_data import read_analysis_dataset
+    from modules.dependencies import find_dependencies
+
+    dataset = read_analysis_dataset()
+    as_of = "2026-05-01T00:00:00Z"
+
+    dependencies = find_dependencies(dataset, as_of)
+
+    result = find_blocking(
+        dataset,
+        dependencies,
+        48,
+        as_of,
+    )
+
+    metrics = result["metrics"]
+
+    assert len(dataset["merge_requests"]) == 240
+    assert metrics["total_blockings"] == 47
+    assert metrics["active_blockings"] == 7
+    assert metrics["blocked_mr_count"] == 7
+    assert metrics["threshold_exceeded_count"] == 18
+
+    assert metrics["max_duration_hours"] == pytest.approx(
+        881.5
+    )
