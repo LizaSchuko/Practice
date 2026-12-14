@@ -180,6 +180,29 @@ def mr_has_unknown_terminal_date(mr: Optional[dict]) -> bool:
 
     return False
 
+def time_basis_priority(value: str) -> int:
+    """Чем меньше значение, тем выше доверие к источнику времени."""
+    return {
+        "note_timestamp": 0,
+        "creation_time_estimate": 1,
+        "unknown": 2,
+    }.get(value, 2)
+
+def dependency_sort_key(dep: dict) -> tuple:
+    """Числовая сортировка ID с детерминированной обработкой других типов."""
+
+    def id_key(value: Any) -> tuple:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return (0, value)
+
+        return (1, type(value).__name__, repr(value))
+
+    return (
+        id_key(dep.get("source")),
+        id_key(dep.get("target")),
+    )
+
+
 
 # основная функция
 
@@ -208,11 +231,6 @@ def find_blocking(
         )
 
     threshold = float(threshold_hours)
-
-    if not math.isfinite(threshold) or threshold < 0:
-        raise ValueError(
-            "threshold_hours должен быть конечным неотрицательным числом"
-        )
 
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError(
@@ -300,19 +318,16 @@ def find_blocking(
 
 
         elif detected_at is not None and detected_at == prev_detected_at:
-            if time_basis != prev["time_basis"]:
-                prev["time_basis"] = "unknown"
+            if time_basis_priority(time_basis) < time_basis_priority(
+                    prev["time_basis"]
+            ):
+                prev["time_basis"] = time_basis
 
     # Получаем уникальные зависимости
     unique_deps = list(by_key.values())
 
     # Детерминированная сортировка
-    unique_deps.sort(
-        key=lambda d: (
-            (type(d.get("source")).__name__, repr(d.get("source"))),
-            (type(d.get("target")).__name__, repr(d.get("target"))),
-        )
-    )
+    unique_deps.sort(key=dependency_sort_key)
 
 
     blockings: list = []
@@ -404,37 +419,28 @@ def find_blocking(
             )
             continue
 
+        # Проверка известных дат относительно as_of
+        known_start_dates = (
+            detected_at,
+            blocker_created,
+            blocked_created,
+        )
+
+        if any(
+                dt is not None and dt > as_of_data
+                for dt in known_start_dates
+        ):
+            continue
+
         # Проверка необходимых дат начала
-        elif start_at is None:
+        if start_at is None:
             warnings.append(
-                f"Нет необходимой даты начала для пары "
-                f"{blocker_id}->{blocked_id}; duration неизвестна"
+                f"Не удалось установить начало блокировки "
+                f"{blocker_id}->{blocked_id}: "
+                f"отсутствует одна или несколько необходимых дат; "
+                f"зависимость исключена из статистики"
             )
-
-            duration_hours = None
-            threshold_exceeded = None
-            end_at = None
-
-            # Если дата завершения одного из MR неизвестна, нельзя достоверно определить состояние блокировки.
-            if blocker_unknown_end or blocked_unknown_end:
-                status = "unknown"
-                is_active = False
-
-            # Если один из MR уже завершён, без даты начала нельзя установить, существовала ли блокировка до завершения.
-            elif blocker_merged or blocked_merged or blocked_closed:
-                status = "unknown"
-                is_active = False
-
-            # Закрытие блокировщика без мержа не удовлетворяет зависимость.
-            elif blocker_closed:
-                status = "closed_unmerged"
-                is_active = mr_is_open(blocked, as_of_data)
-
-            # Оба MR ещё открыты.
-            # Наличие блокировки можно установить, но её продолжительность неизвестна.
-            else:
-                status = "active"
-                is_active = True
+            continue
 
         else:
             blocker_merged = mr_merged(blocker, as_of_data)
