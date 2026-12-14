@@ -80,6 +80,15 @@ def resolve_actor(
     actor_type = mr.get("actor_type")
     actor_role = mr.get("actor_role")
 
+    if actor_id is not None and (
+            not isinstance(actor_id, int)
+            or isinstance(actor_id, bool)
+    ):
+        warnings.append(
+            f"{prefix}: некорректный author_id"
+        )
+        actor_id = None
+
     if actor_id is None:
         warnings.append(
             f"{prefix}: отсутствует author_id"
@@ -102,13 +111,6 @@ def mr_created_at(mr: Optional[dict]) -> Optional[datetime]:
     if not mr:
         return None
     return parse_data(mr.get("created_at"))
-
-
-def mr_closed_or_merged_at(mr: Optional[dict]) -> Optional[datetime]:
-    """min(merged_at, closed_at) для зависимого MR."""
-    if not mr:
-        return None
-    return min_known(parse_data(mr.get("merged_at")), parse_data(mr.get("closed_at")))
 
 
 def mr_merged(
@@ -178,17 +180,6 @@ def mr_has_unknown_terminal_date(mr: Optional[dict]) -> bool:
 
     return False
 
-def dep_signature(d: dict) -> tuple:
-    """Строит сигнатуру зависимости (detected_at, evidence) для сравнения дублей."""
-    ev = d.get("evidence")
-    if isinstance(ev, (list, tuple)):
-        ev_norm = tuple(sorted(str(x) for x in ev if x))
-    elif ev is None:
-        ev_norm = ()
-    else:
-        ev_norm = (str(ev),)
-    dt = parse_data(d.get("detected_at"))
-    return (dt, ev_norm)
 
 # основная функция
 
@@ -208,15 +199,20 @@ def find_blocking(
     if as_of_data is None:
         raise ValueError("as_of не может быть пустым")
 
-    if isinstance(threshold_hours, bool):
-        raise ValueError("threshold_hours должен быть конечным неотрицательным числом")
-
-    try:
-        threshold = float(threshold_hours)
-    except (TypeError, ValueError) as exc:
+    if (
+            isinstance(threshold_hours, bool)
+            or not isinstance(threshold_hours, (int, float))
+    ):
         raise ValueError(
             "threshold_hours должен быть конечным неотрицательным числом"
-        ) from exc
+        )
+
+    threshold = float(threshold_hours)
+
+    if not math.isfinite(threshold) or threshold < 0:
+        raise ValueError(
+            "threshold_hours должен быть конечным неотрицательным числом"
+        )
 
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError(
@@ -225,42 +221,99 @@ def find_blocking(
 
     mr_by_id = build_mr_index(dataset)
 
+
     dependencies = (dependency_result or {}).get("dependencies") or []
 
     by_key: dict = {}
-    conflicted_keys: set = set()
 
-    # Удаление дубликатов и обработка противоречий
+    # Удаление дубликатов и объединение доказательств
     for dep in dependencies:
         if not isinstance(dep, dict):
             warnings.append("Пропущена некорректная зависимость (не dict)")
             continue
 
         key = (dep.get("source"), dep.get("target"))
-        prev = by_key.get(key)
 
-        if prev is None:
-            by_key[key] = dep
+        time_basis = dep.get("time_basis")
+
+        if time_basis not in (
+                "note_timestamp",
+                "creation_time_estimate",
+                "unknown",
+        ):
+            warnings.append(
+                f"Некорректный time_basis для зависимости "
+                f"{dep.get('source')}->{dep.get('target')}"
+            )
+            time_basis = "unknown"
+
+        detected_at = parse_data(dep.get("detected_at"))
+
+        if time_basis == "unknown":
+            detected_at = None
+
+        if time_basis not in (
+                "note_timestamp",
+                "creation_time_estimate",
+                "unknown",
+        ):
+            time_basis = "unknown"
+
+        # Нормализация evidence
+        evidence = dep.get("evidence")
+
+        if isinstance(evidence, (list, tuple)):
+            evidence_list = [str(e) for e in evidence if e]
+        elif evidence:
+            evidence_list = [str(evidence)]
+        else:
+            evidence_list = []
+
+        # Первая запись зависимости
+        if key not in by_key:
+            merged_dep = dep.copy()
+            merged_dep["evidence"] = sorted(set(evidence_list))
+            merged_dep["detected_at"] = detected_at
+            merged_dep["time_basis"] = time_basis
+
+            by_key[key] = merged_dep
             continue
 
-        if key in conflicted_keys:
-            continue
+        # Повторная запись той же зависимости
+        prev = by_key[key]
 
-        if dep_signature(prev) == dep_signature(dep):
-            continue
-
-        warnings.append(
-            f"Противоречивые зависимости для {key}: "
-            f"{dep_signature(prev)!r} vs {dep_signature(dep)!r}; "
-            f"запись исключена"
+        # Объединяем доказательства
+        prev_evidence = prev.get("evidence", [])
+        prev["evidence"] = sorted(
+            set(prev_evidence) | set(evidence_list)
         )
 
-        conflicted_keys.add(key)
+        # Выбираем наиболее раннюю известную дату
+        prev_detected_at = prev.get("detected_at")
 
-    unique_deps = [
-        d for k, d in by_key.items()
-        if k not in conflicted_keys
-    ]
+        if detected_at is not None and (
+                prev_detected_at is None
+                or detected_at < prev_detected_at
+        ):
+            prev["detected_at"] = detected_at
+            prev["time_basis"] = time_basis
+
+
+        elif detected_at is not None and detected_at == prev_detected_at:
+            if time_basis != prev["time_basis"]:
+                prev["time_basis"] = "unknown"
+
+    # Получаем уникальные зависимости
+    unique_deps = list(by_key.values())
+
+    # Детерминированная сортировка
+    unique_deps.sort(
+        key=lambda d: (
+            (type(d.get("source")).__name__, repr(d.get("source"))),
+            (type(d.get("target")).__name__, repr(d.get("target"))),
+        )
+    )
+
 
     blockings: list = []
 
@@ -358,31 +411,30 @@ def find_blocking(
                 f"{blocker_id}->{blocked_id}; duration неизвестна"
             )
 
-            # Проверяем, завершена ли блокировка на дату снимка
+            duration_hours = None
+            threshold_exceeded = None
+            end_at = None
+
+            # Если дата завершения одного из MR неизвестна, нельзя достоверно определить состояние блокировки.
             if blocker_unknown_end or blocked_unknown_end:
                 status = "unknown"
                 is_active = False
-                duration_hours = None
-                threshold_exceeded = None
 
+            # Если один из MR уже завершён, без даты начала нельзя установить, существовала ли блокировка до завершения.
             elif blocker_merged or blocked_merged or blocked_closed:
-                status = "inactive"
+                status = "unknown"
                 is_active = False
-                duration_hours = None
-                threshold_exceeded = None
 
+            # Закрытие блокировщика без мержа не удовлетворяет зависимость.
             elif blocker_closed:
-                # Блокировщик закрыт без мержа, зависимый MR открыт
                 status = "closed_unmerged"
-                is_active = True
-                duration_hours = None
-                threshold_exceeded = None
+                is_active = mr_is_open(blocked, as_of_data)
 
+            # Оба MR ещё открыты.
+            # Наличие блокировки можно установить, но её продолжительность неизвестна.
             else:
                 status = "active"
                 is_active = True
-                duration_hours = None
-                threshold_exceeded = None
 
         else:
             blocker_merged = mr_merged(blocker, as_of_data)
@@ -432,12 +484,15 @@ def find_blocking(
                         )
 
                     else:
-                        status = "closed_unmerged"
-
                         end_at = min_known(as_of_data, blocked_end)
 
                         # Зависимость сохраняется, пока зависимый MR открыт
                         is_active = mr_is_open(blocked, as_of_data)
+
+                        if is_active:
+                            status = "closed_unmerged"
+                        else:
+                            status = "inactive"
 
                         if end_at is not None and end_at >= start_at:
                             duration_hours = (
@@ -534,13 +589,7 @@ def find_blocking(
         # Формирование результата
         reported_end_at = None if is_active else end_at
 
-        time_basis = dep.get("time_basis", "unknown")
-        if time_basis not in (
-                "note_timestamp",
-                "creation_time_estimate",
-                "unknown",
-        ):
-            time_basis = "unknown"
+        time_basis = dep["time_basis"]
 
         record = {
             "blocker_id": blocker_id,
