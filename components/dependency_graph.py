@@ -6,7 +6,13 @@ import networkx as nx
 import plotly.graph_objects as go
 
 
-def graph_positions(edges, focus):
+def dependency_groups(edges):
+    graph = nx.Graph()
+    graph.add_edges_from((edge["source"], edge["target"]) for edge in edges)
+    return sorted(nx.connected_components(graph), key=lambda nodes: (-len(nodes), min(nodes)))
+
+
+def graph_positions(edges, focus, columns=None):
     graph = nx.DiGraph()
     graph.add_edges_from((edge["source"], edge["target"]) for edge in edges)
 
@@ -18,9 +24,8 @@ def graph_positions(edges, focus):
             for index, node in enumerate(nodes):
                 positions[node] = (x, (len(nodes) - 1) / 2 - index)
         return positions
-    components = sorted(nx.weakly_connected_components(graph),
-                        key=lambda nodes: (-len(nodes), min(nodes)))
-    columns = ceil(sqrt(len(components)))
+    components = dependency_groups(edges)
+    columns = columns or ceil(sqrt(len(components)))
     positions = {}
     for index, nodes in enumerate(components):
         row, column = divmod(index, columns)
@@ -38,12 +43,12 @@ def graph_positions(edges, focus):
 
 
 
-def dependency_figure(edges, positions, focus, titles, dark):
+def dependency_figure(edges, positions, focus, titles, dark, compact=False):
     fill = "#37305B" if dark else "#F1EDFE"
     ink = "#F3EFFF" if dark else "#30284F"
     line = "#AC9BEF" if dark else "#7866B8"
     figure = go.Figure()
-    marker_size = 34 if focus is None else 46
+    marker_size = 29 if compact else (34 if focus is None else 46)
     pairs = {(edge["source"], edge["target"]) for edge in edges}
 
     for source, target in sorted(pairs):
@@ -85,7 +90,7 @@ def dependency_figure(edges, positions, focus, titles, dark):
     x_pad = max((max(x_values) - min(x_values)) * 0.18, 0.3)
     y_pad = max((max(y_values) - min(y_values)) * 0.18, 0.6)
     figure.update_layout(
-        height=520 if focus is None else 400,
+        height=380 if compact else (520 if focus is None else 400),
         margin=dict(l=12, r=12, t=10, b=10),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
