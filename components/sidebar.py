@@ -1,5 +1,12 @@
-
 import streamlit as st
+
+
+def render_section(title, pages):
+    with st.container(gap="small"):
+        st.caption(title)
+
+        for page in pages:
+            st.page_link(page)
 
 
 def render_sidebar(
@@ -9,49 +16,27 @@ def render_sidebar(
     user
 ):
     with st.sidebar:
-
-        st.page_link(
-            workspace_pages[0],
-            label="**MergeFlow**",
-            help="Return to the overview"
-        )
-
         st.caption("Engineering intelligence")
 
-        with st.container(gap="small"):
-            st.caption("WORKSPACE")
+        st.space("small")
 
-            for page in workspace_pages:
-                st.page_link(page)
+        render_section("WORKSPACE", workspace_pages)
 
         st.space("medium")
 
-        with st.container(gap="small"):
-            st.caption("ANALYTICS")
-
-            for page in analytics_pages:
-                st.page_link(page)
+        render_section("ANALYTICS", analytics_pages)
 
         st.space("medium")
 
-        with st.container(gap="small"):
+        if user is not None:
+            render_section("ACCOUNT", account_pages)
+
+        else:
             st.caption("ACCOUNT")
 
-            if user is None:
-                st.markdown(
-                    ":material/person: **Guest**"
-                )
+            st.markdown(":material/person: **Guest**")
 
-                st.caption(
-                    "Create an account to save "
-                    "your analysis history."
-                )
-
-            else:
-                st.markdown(
-                    f":material/account_circle: "
-                    f"**{user['username']}**"
-                )
-
-                for page in account_pages:
-                    st.page_link(page)
+            st.caption(
+                "Sign in to save your projects "
+                "and access analysis history."
+            )

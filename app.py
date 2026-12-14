@@ -1,4 +1,3 @@
-
 from pathlib import Path
 
 import streamlit as st
@@ -6,11 +5,7 @@ import streamlit as st
 from components.sidebar import render_sidebar
 
 
-LOGO_PATH = (
-    Path(__file__).resolve().parent
-    / "assets"
-    / "logo.svg"
-)
+LOGO_PATH = Path(__file__).resolve().parent / "assets" / "logo.svg"
 
 
 st.set_page_config(
@@ -23,18 +18,7 @@ st.set_page_config(
 st.logo(str(LOGO_PATH), size="large")
 
 
-def open_authentication(page, mode):
-    st.session_state["auth_requested_mode"] = mode
-    st.switch_page(page)
-
-
-def sign_out(overview):
-    st.session_state.clear()
-    st.switch_page(overview)
-
-
-user = st.session_state.get("current_user")
-
+# Pages
 
 overview = st.Page(
     "views/overview.py",
@@ -91,38 +75,65 @@ history = st.Page(
 )
 
 
-workspace_pages = [
-    overview,
-    new_analysis
-]
+# Authentication
+
+def open_authentication(mode):
+    st.session_state["auth_requested_mode"] = mode
+    st.switch_page(authentication)
+
+
+def sign_out():
+    st.session_state.clear()
+    st.switch_page(overview)
+
+
+# Header
+
+def render_header(user):
+    with st.container(
+        horizontal=True,
+        horizontal_alignment="right",
+        vertical_alignment="center",
+        gap="small"
+    ):
+        if user is None:
+            if st.button("Sign in", icon=":material/login:"):
+                open_authentication("Sign in")
+
+            if st.button("Create account", type="primary"):
+                open_authentication("Create account")
+
+        else:
+            if st.button(
+                user["username"],
+                icon=":material/account_circle:",
+                type="secondary"
+            ):
+                st.switch_page(profile)
+
+            if st.button(
+                "Sign out",
+                icon=":material/logout:",
+                type="tertiary"
+            ):
+                sign_out()
+
+
+# Navigation
+
+user = st.session_state.get("current_user")
+
+workspace_pages = [overview, new_analysis]
+analytics_pages = [merge_requests, dependencies, risks]
+account_pages = []
 
 if user is not None:
     workspace_pages.append(projects)
-
-
-analytics_pages = [
-    merge_requests,
-    dependencies,
-    risks
-]
-
-account_pages = (
-    [profile, history]
-    if user is not None
-    else []
-)
-
-
-available_pages = (
-    workspace_pages
-    + analytics_pages
-    + account_pages
-    + [authentication]
-)
+    account_pages = [history, profile]
 
 
 navigation = st.navigation(
-    available_pages,
+    workspace_pages + analytics_pages + account_pages + [authentication],
     position="hidden"
 )
 
@@ -135,69 +146,7 @@ if navigation.url_path != authentication.url_path:
         user
     )
 
-    with st.container(
-        horizontal=True,
-        horizontal_alignment="distribute",
-        vertical_alignment="center"
-    ):
-        st.page_link(
-            overview,
-            label="**MergeFlow**",
-            icon=":material/home:",
-            help="Return to the overview"
-        )
-
-        with st.container(
-            horizontal=True,
-            horizontal_alignment="right",
-            width="content",
-            gap="small"
-        ):
-            if user is None:
-                if st.button(
-                    "Sign in",
-                    key="header_sign_in",
-                    icon=":material/login:"
-                ):
-                    open_authentication(
-                        authentication,
-                        "Sign in"
-                    )
-
-                if st.button(
-                    "Create account",
-                    key="header_register",
-                    type="primary"
-                ):
-                    open_authentication(
-                        authentication,
-                        "Create account"
-                    )
-
-            else:
-                if st.button(
-                    "History",
-                    key="header_history",
-                    icon=":material/history:"
-                ):
-                    st.switch_page(history)
-
-                if st.button(
-                    user["username"],
-                    key="header_profile",
-                    icon=":material/account_circle:",
-                    type="primary",
-                    help="Open your profile"
-                ):
-                    st.switch_page(profile)
-
-                if st.button(
-                    "Sign out",
-                    key="header_sign_out",
-                    icon=":material/logout:",
-                    type="tertiary"
-                ):
-                    sign_out(overview)
+    render_header(user)
 
 
 navigation.run()
