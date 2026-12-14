@@ -1,100 +1,95 @@
-
-from collections import Counter
-
 import streamlit as st
 
-from components.layout import (
-    render_page_header,
-    render_metrics
-)
 from components.empty_state import render_empty_state
+from components.layout import render_metrics, render_page_header
 
 
 render_page_header(
     title="Project overview",
-    description="Understand your team's merge risks.",
+    description="Merge request activity and risks.",
     action_label="New analysis",
-    action_page="views/new_analysis.py"
+    action_page="views/new_analysis.py",
 )
 
-
+current = st.session_state.get("current_analysis")
 loaded = st.session_state.get("loaded_dataset")
 
-if loaded is None:
+if current is None or loaded is None:
     render_empty_state(
         "Welcome to MergeFlow",
-        "Load a dataset to explore your project's workflow.",
-        ":material/hub:"
+        "Load a dataset to explore merge requests and risks.",
+        ":material/hub:",
     )
-
     st.stop()
 
+result = current["result"]
+st.text(loaded["name"])
 
-dataset = loaded["data"]
-merge_requests = dataset["merge_requests"]
+if result.get("kind") != "team_analysis":
+    st.info("This saved analysis contains a preliminary summary.")
+    st.metric("Merge requests", result["merge_requests"])
+    st.page_link("views/new_analysis.py", label="Run full analysis")
+    st.stop()
 
-st.caption(f"Active dataset: {loaded['name']}")
-
-
-metrics = [
-    (
-        "Merge requests",
-        len(merge_requests),
-        ":material/merge:"
-    ),
-    (
-        "Dependencies",
-        "—",
-        ":material/account_tree:"
-    ),
-    (
-        "Blocked requests",
-        "—",
-        ":material/lock:"
-    ),
-    (
-        "Potential conflicts",
-        "—",
-        ":material/warning:"
-    )
-]
-
-render_metrics(metrics)
-
-
-panels = st.grid(
-    2,
-    min_column_width=400
+parameters = result["parameters"]
+st.caption(
+    f"Snapshot {parameters['as_of']} · "
+    f"Threshold {parameters['threshold_hours']} h"
 )
 
-with panels.cell():
-    with st.container(border=True):
-        st.subheader("Merge request status")
+dependencies = result["dependencies"]["dependencies"]
+blocked_requests = {
+    row["blocked_id"]
+    for row in result["blocking"]["blockings"]
+    if row["is_active"]
+}
+active_overlaps = sum(
+    row["is_active"] for row in result["conflicts"]["conflicts"]
+)
 
-        state_counts = Counter(
-            str(mr.get("state") or "unknown")
-            for mr in merge_requests
-        )
+render_metrics([
+    ("Merge requests", result["merge_requests"], ":material/merge:"),
+    ("Dependencies", len(dependencies), ":material/account_tree:"),
+    ("Blocked at snapshot", len(blocked_requests), ":material/lock:"),
+    ("Active file overlaps", active_overlaps, ":material/warning:"),
+])
 
-        for state, count in sorted(state_counts.items()):
-            st.metric(
-                state.capitalize(),
-                count
-            )
+panels = st.grid(2, min_column_width=320)
 
-        st.page_link(
-            "views/merge_requests.py",
-            label="Explore merge requests",
-            icon=":material/arrow_forward:"
-        )
+with panels.cell(), st.container(border=True):
+    st.subheader("Status in source file")
+    status_rows = [
+        {"Status": status.capitalize(), "Merge requests": count}
+        for status, count in sorted(result["status_counts"].items())
+    ]
+    if status_rows:
+        st.bar_chart(status_rows, x="Status", y="Merge requests", height=200)
+    else:
+        st.caption("The dataset contains no merge requests.")
+    st.page_link("views/merge_requests.py", label="Explore merge requests")
 
+with panels.cell(), st.container(border=True):
+    st.subheader("Review queue")
+    review = result["review"]["metrics"]
+    st.metric("Waiting for review", review["waiting_mrs"])
+    st.metric("Overdue reviews", review["overdue_review_mrs"])
 
-with panels.cell():
-    with st.container(border=True):
-        st.subheader("Analysis overview")
+st.subheader("Recommended actions")
+recommendations = result["recommendations"]
 
-        st.info(
-            "Dataset loaded. Analysis results "
-            "will appear when the analysis modules "
-            "are connected."
-        )
+if recommendations:
+    st.dataframe(
+        [
+            {
+                "Severity": item["severity"],
+                "Action": item["title"],
+                "MR IDs": ", ".join(str(mr_id) for mr_id in item["mr_ids"]),
+                "Details": item["message"],
+            }
+            for item in recommendations
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+else:
+    st.caption("No recommendations for this snapshot.")

@@ -1,6 +1,6 @@
 
 from pathlib import Path
-
+from datetime import datetime, time, timezone
 import streamlit as st
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -10,7 +10,8 @@ from modules.data_loader import (
     parse_dataset_bytes,
     read_dataset_file
 )
-from modules.dataset_summary import analyze_dataset
+from modules.analysis_data import normalize_dataset
+from modules.pipeline import run_analysis as run_pipeline
 from modules.history import save_analysis
 from modules.projects import get_projects
 
@@ -119,49 +120,38 @@ def save_current_analysis(
 
 
 def run_analysis(loaded, user, project_id):
-    result = analyze_dataset(
-        loaded["data"]
-    )
+    snapshot_date = st.session_state["analysis_snapshot_date"]
+    snapshot_time = st.session_state["analysis_snapshot_time"]
+    threshold_hours = st.session_state["analysis_threshold_hours"]
+    as_of = datetime.combine(
+        snapshot_date, snapshot_time, tzinfo=timezone.utc
+    ).isoformat()
 
-    current = {
-        "result": result,
-        "saved_id": None
-    }
+    try:
+        with st.spinner("Analyzing merge requests…"):
+            dataset = normalize_dataset(loaded["data"])
+            result = run_pipeline(
+                dataset,
+                as_of=as_of,
+                threshold_hours=threshold_hours,
+            )
+    except ValueError as error:
+        st.error(f"Cannot analyze this dataset. {error}")
+        return False
 
-    st.session_state[
-        "current_analysis"
-    ] = current
+    current = {"result": result, "saved_id": None}
+    st.session_state["loaded_dataset"] = loaded
+    st.session_state["current_analysis"] = current
 
     if user is not None:
-        save_current_analysis(
-            user,
-            loaded,
-            current,
-            project_id
-        )
+        save_current_analysis(user, loaded, current, project_id)
+
+    return True
 
 
-def load_and_analyze(
-    filename,
-    dataset,
-    user,
-    project_id
-):
-    loaded = {
-        "name": filename,
-        "data": dataset
-    }
-
-    st.session_state[
-        "loaded_dataset"
-    ] = loaded
-
-    run_analysis(
-        loaded,
-        user,
-        project_id
-    )
-
+def load_and_analyze(filename, dataset, user, project_id):
+    loaded = {"name": filename, "data": dataset}
+    return run_analysis(loaded, user, project_id)
 
 def render_data_source(user, project_id):
     with st.container(border=True):
@@ -301,50 +291,41 @@ def render_analysis_results(
     with st.container(border=True):
         st.subheader("Analysis results")
 
-        st.caption("Preliminary dataset analysis")
-
-        grid = st.grid(
-            2,
-            min_column_width=200
-        )
-
-        grid.metric(
-            "Merge requests",
-            result["merge_requests"],
-            border=True
-        )
-
-        grid.metric(
-            "Data sections",
-            result["data_sections"],
-            border=True
-        )
-
-        status_counts = result["status_counts"]
-
-        if status_counts:
-            st.subheader("Merge request status")
-
-            chart_data = [
-                {
-                    "Status": status,
-                    "Merge requests": count
-                }
-                for status, count
-                in status_counts.items()
-            ]
-
-            st.bar_chart(
-                chart_data,
-                x="Status",
-                y="Merge requests"
+        if result.get("kind") == "team_analysis":
+            params = result["parameters"]
+            st.caption(
+                f"Snapshot {params['as_of']} · "
+                f"Threshold {params['threshold_hours']} h"
             )
 
-        st.caption(
-            "Full dependency and conflict analysis "
-            "is not connected yet."
-        )
+            active_blocked = {
+                row["blocked_id"]
+                for row in result["blocking"]["blockings"]
+                if row["is_active"]
+            }
+            active_overlaps = sum(
+                row["is_active"] for row in result["conflicts"]["conflicts"]
+            )
 
+            grid = st.grid(2, min_column_width=200)
+            grid.metric(
+                "Dependencies",
+                len(result["dependencies"]["dependencies"]),
+                border=True,
+            )
+            grid.metric("Blocked merge requests", len(active_blocked), border=True)
+            grid.metric("Active file overlaps", active_overlaps, border=True)
+            grid.metric(
+                "Overdue reviews",
+                result["review"]["metrics"]["overdue_review_mrs"],
+                border=True,
+            )
+        else:
+            st.caption("This saved report contains a preliminary summary.")
+            st.write(result.get("status_counts", {}))
+            if st.button("Run full analysis", key="upgrade_saved_analysis"):
+                if run_analysis(loaded, user, project_id):
+                    st.rerun()
         st.divider()
 
         if current["saved_id"] is not None:
@@ -444,7 +425,25 @@ if user is None:
 
 
 project_id = render_project_selector(user)
-
+with st.expander("Analysis settings"):
+    st.date_input(
+        "Snapshot date (UTC)",
+        value=datetime(2026, 5, 1).date(),
+        key="analysis_snapshot_date",
+    )
+    st.time_input(
+        "Snapshot time (UTC)",
+        value=time(0, 0),
+        key="analysis_snapshot_time",
+    )
+    st.number_input(
+        "Threshold (hours)",
+        min_value=1,
+        value=48,
+        step=1,
+        key="analysis_threshold_hours",
+    )
+    st.caption("Use 1 May 2026 at 00:00 UTC for the sample dataset.")
 render_data_source(user, project_id)
 
 
@@ -460,7 +459,7 @@ if loaded is not None:
 
     if current is None:
         if st.button(
-            "Run preliminary analysis",
+            "Run full analysis",
             type="primary",
             icon=":material/play_arrow:"
         ):
@@ -470,7 +469,8 @@ if loaded is not None:
                 project_id
             )
 
-            st.rerun()
+            if run_analysis(loaded, user, project_id):
+                st.rerun()
 
     else:
         render_analysis_results(
