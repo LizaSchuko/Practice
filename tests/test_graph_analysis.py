@@ -472,3 +472,12 @@ def test_full_dataset_integration():
     assert result["metrics"]["edge_count"] == 47
     assert result["metrics"]["cycle_count"] == 0
     assert result["metrics"]["actor_count"] == 16
+
+
+def test_cycle_limit_fails_instead_of_truncating(monkeypatch):
+    import networkx as nx
+    from modules import graph_analysis
+    monkeypatch.setattr(graph_analysis, "MAX_DEPENDENCY_CYCLES", 1)
+    graph = nx.DiGraph([(1, 2), (2, 1), (2, 3), (3, 2)])
+    with pytest.raises(ValueError, match="dependency cycles"):
+        graph_analysis._find_cycles(graph)

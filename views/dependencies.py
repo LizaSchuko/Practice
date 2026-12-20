@@ -6,6 +6,7 @@ import streamlit as st
 from components.dependency_graph import dependency_figure, dependency_groups, graph_positions
 from components.empty_state import render_empty_state
 from components.layout import render_metrics, render_page_header
+from components.gitlab_notice import render_gitlab_notice
 from modules.dependency_pdf import build_dependency_pdf
 
 
@@ -29,9 +30,11 @@ if not current or not loaded or current["result"].get("kind") != "team_analysis"
     st.stop()
 
 result = current["result"]
+render_gitlab_notice(loaded["data"], result)
 edges = result["dependencies"]["dependencies"]
 if not edges:
-    st.info("No dependencies found for this dataset.")
+    st.info("No dependencies detected in the available data." if isinstance(loaded["data"].get("gitlab_import"), dict)
+            else "No dependencies found for this dataset.")
     st.stop()
 
 titles = {
@@ -141,3 +144,4 @@ with st.container(border=True):
             "Evidence": st.column_config.TextColumn(width="large"),
         },
     )
+

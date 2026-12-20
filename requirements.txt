@@ -8,3 +8,5 @@ alembic
 python-dotenv
 argon2-cffi
 reportlab==4.4.10
+
+requests>=2.32,<3

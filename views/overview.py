@@ -3,6 +3,7 @@ import streamlit as st
 from components.empty_state import render_empty_state
 from components.layout import render_metrics, render_page_header
 from modules.display import status_label
+from components.gitlab_notice import render_gitlab_notice, gitlab_metric
 
 
 render_page_header(
@@ -38,6 +39,8 @@ st.caption(
     f"Threshold {parameters['threshold_hours']} h"
 )
 
+render_gitlab_notice(loaded["data"], result)
+
 dependencies = result["dependencies"]["dependencies"]
 blocked_requests = {
     row["blocked_id"]
@@ -52,13 +55,13 @@ render_metrics([
     ("Merge requests", result["merge_requests"], ":material/merge:"),
     ("Dependencies", len(dependencies), ":material/account_tree:"),
     ("Blocked at snapshot", len(blocked_requests), ":material/lock:"),
-    ("Active file overlaps", active_overlaps, ":material/warning:"),
+    ("Active file overlaps", gitlab_metric(result, "overlap", active_overlaps), ":material/warning:"),
 ])
 
 panels = st.grid(2, min_column_width=320)
 
 with panels.cell(), st.container(border=True):
-    st.subheader("Status in source file")
+    st.subheader("Status in source data")
     status_rows = [
         {"Status": status_label(status), "Merge requests": count}
         for status, count in sorted(result["status_counts"].items())
@@ -72,8 +75,8 @@ with panels.cell(), st.container(border=True):
 with panels.cell(), st.container(border=True):
     st.subheader("Review queue")
     review = result["review"]["metrics"]
-    st.metric("Waiting for review", review["waiting_mrs"])
-    st.metric("Overdue reviews", review["overdue_review_mrs"])
+    st.metric("Waiting for review", gitlab_metric(result, "review", review["waiting_mrs"]))
+    st.metric("Overdue reviews", gitlab_metric(result, "review", review["overdue_review_mrs"]))
 
 st.subheader("Recommended actions")
 recommendations = result["recommendations"]
@@ -94,3 +97,4 @@ if recommendations:
     )
 else:
     st.caption("No recommendations for this snapshot.")
+

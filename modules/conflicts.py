@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
+from heapq import heappop, heappush
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
 from modules.analysis_data import normalize_datetime
 
+MAX_CONFLICT_PAIRS = 50_000
 ALLOWED_ACTOR_TYPES = {"human", "ai_agent", "unknown"}
 _TZ_SUFFIX_RE = re.compile(r"(?:Z|[+-]\d{2}:?\d{2})$", re.IGNORECASE)
 
@@ -88,6 +90,12 @@ def _prepare_merge_requests(dataset: dict[str, Any], as_of_dt: datetime) -> dict
 		merged_dt = _parse_optional_dt(mr.get("merged_at"))
 		closed_dt = _parse_optional_dt(mr.get("closed_at"))
 
+		# A terminal state without its completion timestamp cannot establish
+		# the lifetime of this MR. Never assume that it is still open.
+		if ((mr.get("state") == "closed" and closed_dt is None and merged_dt is None)
+			or (mr.get("state") == "merged" and merged_dt is None)):
+			continue
+
 		closed_candidates = [dt for dt in (merged_dt, closed_dt) if dt is not None]
 		earliest_close_dt = min(closed_candidates) if closed_candidates else None
 
@@ -126,20 +134,29 @@ def find_conflicts(dataset: dict[str, Any], as_of: str) -> dict[str, Any]:
 
 	pair_files: dict[tuple[Any, Any], set[str]] = defaultdict(set)
 	for (_project_id, file_path), candidate_ids in file_index.items():
-		count = len(candidate_ids)
-		for i in range(count):
-			id_1 = candidate_ids[i]
-			mr_1 = prepared_by_id[id_1]
-			for j in range(i + 1, count):
-				id_2 = candidate_ids[j]
-				mr_2 = prepared_by_id[id_2]
-				if mr_1["author_id"] == mr_2["author_id"]:
+		# Sweep each file's timeline. Expired intervals can never overlap a
+		# later MR, so do not allocate or compare those pairs.
+		active_by_author = defaultdict(set)
+		expirations = []
+		for mr_id in sorted(candidate_ids, key=lambda i: prepared_by_id[i]["start_dt"]):
+			mr = prepared_by_id[mr_id]
+			start = mr["start_dt"]
+			while expirations and expirations[0][0] <= start:
+				_, expired_id = heappop(expirations)
+				author = prepared_by_id[expired_id]["author_id"]
+				active_by_author[author].remove(expired_id)
+				if not active_by_author[author]:
+					del active_by_author[author]
+			for author, active_ids in active_by_author.items():
+				if author == mr["author_id"]:
 					continue
-				if id_1 <= id_2:
-					pair_key = (id_1, id_2)
-				else:
-					pair_key = (id_2, id_1)
-				pair_files[pair_key].add(file_path)
+				for other_id in active_ids:
+					pair_key = (mr_id, other_id) if mr_id <= other_id else (other_id, mr_id)
+					if pair_key not in pair_files and len(pair_files) >= MAX_CONFLICT_PAIRS:
+						raise ValueError(f"More than {MAX_CONFLICT_PAIRS:,} overlapping MR pairs. Choose a smaller dataset or shorter period.")
+					pair_files[pair_key].add(file_path)
+			active_by_author[mr["author_id"]].add(mr_id)
+			heappush(expirations, (mr["end_dt"], mr_id))
 
 	conflicts: list[dict[str, Any]] = []
 	conflicting_mr_ids: set[Any] = set()

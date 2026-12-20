@@ -3,6 +3,7 @@ import streamlit as st
 from components.empty_state import render_empty_state
 from components.layout import render_metrics, render_page_header
 from modules.display import HOUR_FIELDS, format_hours, risk_table_rows, status_label
+from components.gitlab_notice import render_gitlab_notice, gitlab_metric
 
 
 TIME_BASIS_LABELS = {
@@ -267,6 +268,7 @@ if current.get("history_recomputed"):
 
 # Use the dataset belonging to the currently opened analysis, including history.
 dataset = (st.session_state.get("loaded_dataset") or {}).get("data") or {}
+render_gitlab_notice(dataset, report)
 indexes = tuple(
     {item["id"]: item for item in dataset.get(collection, [])}
     for collection in ("merge_requests", "projects", "users")
@@ -282,8 +284,8 @@ overdue = report["review"]["overdue_reviews"]
 active_blocked = {row["blocked_id"] for row in blockings if row["is_active"]}
 render_metrics([
     ("Blocked at snapshot", len(active_blocked), ":material/lock:"),
-    ("Active file overlaps", sum(row["is_active"] for row in conflicts), ":material/warning:"),
-    ("Overdue reviews", len(overdue), ":material/schedule:"),
+    ("Active file overlaps", gitlab_metric(report, "overlap", sum(row["is_active"] for row in conflicts)), ":material/warning:"),
+    ("Overdue reviews", gitlab_metric(report, "review", len(overdue)), ":material/schedule:"),
 ])
 
 blocking_tab, conflict_tab, review_tab = st.tabs(["Blockers", "File overlaps", "Overdue reviews"])
@@ -301,7 +303,9 @@ with blocking_tab:
         "duration_hours": "Duration (h)",
         "threshold_exceeded": "Over threshold",
         "status": "Status",
-    }, "No blocking links match this filter.", key=f"risks_blockers_{scope}_{active_only}")
+    }, ("No blocking links found in available data; discussions are incomplete."
+        if report.get("gitlab_coverage", {}).get("missing_discussions")
+        else "No blocking links match this filter."), key=f"risks_blockers_{scope}_{active_only}")
     if selected is not None:
         selection = ("blocking", selected)
 
@@ -316,7 +320,9 @@ with conflict_tab:
         "shared_files": "Shared files",
         "overlap_hours": "Overlap (h)",
         "is_active": "Active",
-    }, "No file overlaps match this filter.", key=f"risks_overlaps_{scope}_{active_only}")
+    }, ("No overlaps found in available file and lifecycle data."
+        if report.get("gitlab_coverage", {}).get("incomplete_files") or report.get("gitlab_coverage", {}).get("missing_completion")
+        else "No file overlaps match this filter."), key=f"risks_overlaps_{scope}_{active_only}")
     if selected is not None:
         selection = ("conflict", selected)
 
@@ -325,10 +331,13 @@ with review_tab:
         "mr_id": "Merge request",
         "project_id": "Project",
         "waiting_hours": "Waiting (h)",
-    }, "No merge requests are overdue for review.", key=f"risks_reviews_{scope}")
+    }, ("No overdue reviews found in available data; some review information is missing."
+        if report.get("gitlab_coverage", {}).get("missing_reviews")
+        else "No merge requests are overdue for review."), key=f"risks_reviews_{scope}")
     if selected is not None:
         selection = ("review", selected)
 
 if selection is not None:
     open_risk_details(*selection, dependencies, indexes, parameters)
+
 

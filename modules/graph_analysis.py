@@ -289,10 +289,15 @@ def _describe_graph(
     return nodes, edges, bottlenecks
 
 
+MAX_DEPENDENCY_CYCLES = 5_000
+
+
 def _find_cycles(graph: nx.DiGraph) -> list[list[int]]:
     """Поиск циклических зависимостей."""
     cycles = []
     for cycle in nx.simple_cycles(graph):
+        if len(cycles) >= MAX_DEPENDENCY_CYCLES:
+            raise ValueError(f"More than {MAX_DEPENDENCY_CYCLES:,} dependency cycles. Choose a smaller dataset or shorter period.")
         min_id = min(cycle)
         min_index = cycle.index(min_id)
         normalized_cycle = cycle[min_index:] + cycle[:min_index]
@@ -377,5 +382,6 @@ def analyze_graph(
             "blocked_actor_count": blocked_actor_count
         }
     }
+
 
 

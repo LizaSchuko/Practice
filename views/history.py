@@ -12,20 +12,25 @@ from modules.history import (
 )
 from modules.projects import get_projects
 from modules.analysis_data import normalize_dataset
-from modules.pipeline import run_analysis as run_pipeline
+from modules.pipeline import GITLAB_ANALYSIS_VERSION, run_analysis as run_pipeline
+from components.gitlab_notice import gitlab_metric
 
 
 def restore_saved_analysis(saved):
     """Keep complete reports; reconstruct legacy summaries in memory."""
     result = saved["result"]
 
-    if result.get("kind") == "team_analysis":
+    is_gitlab = isinstance(saved["content"].get("gitlab_import"), dict)
+    if result.get("kind") == "team_analysis" and (
+        not is_gitlab or result.get("gitlab_analysis_version") == GITLAB_ANALYSIS_VERSION
+    ):
         return {"result": result, "saved_id": saved["id"]}
 
     old_parameters = result.get("parameters") or {}
     as_of = old_parameters.get("as_of")
     if as_of is None:
-        as_of = saved["created_at"].astimezone(timezone.utc).isoformat()
+        as_of = (saved["content"].get("gitlab_import") or {}).get("snapshot") if is_gitlab else None
+        as_of = as_of or saved["created_at"].astimezone(timezone.utc).isoformat()
 
     threshold = old_parameters.get("threshold_hours")
     if threshold is None:
@@ -256,6 +261,9 @@ for record in filtered_records:
         if record["report_kind"] != "team_analysis":
             st.caption("Preliminary report · Open to reconstruct a full analysis.")
 
+        needs_refresh = record.get("is_gitlab") and record.get("gitlab_analysis_version") != GITLAB_ANALYSIS_VERSION
+        if needs_refresh:
+            st.caption("Older GitLab report · Open to recalculate using corrected analysis rules.")
         metrics = st.grid(5, min_column_width=130)
         for label, field in (
             ("Merge requests", "merge_request_count"),
@@ -265,9 +273,14 @@ for record in filtered_records:
             ("Overdue reviews", "overdue_count"),
         ):
             value = record[field]
+            if needs_refresh and field != "merge_request_count":
+                value = None
+            elif field in ("overlap_count", "overdue_count"):
+                value = gitlab_metric(record, "overlap" if field == "overlap_count" else "review", value)
             metrics.metric(label, value if value is not None else "—")
 
 
 if not filtered_records:
     st.info("No analyses match your filters.")
+
 

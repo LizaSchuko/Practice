@@ -104,6 +104,9 @@ def get_analysis_history(user_id, project_id=None):
                 Project.id.label("project_id"),
                 Project.name.label("project_name"),
                 report["kind"].label("report_kind"),
+                (func.jsonb_typeof(Dataset.content["gitlab_import"]) == "object").label("is_gitlab"),
+                report["gitlab_analysis_version"].label("gitlab_analysis_version"),
+                report["gitlab_coverage"].label("gitlab_coverage"),
                 report["parameters"]["as_of"].label("snapshot"),
                 report["parameters"]["threshold_hours"].label("threshold_hours"),
                 report["merge_requests"].label("merge_request_count"),
@@ -176,4 +179,5 @@ def get_saved_analysis(user_id, analysis_id):
             return None
 
         return dict(row)
+
 

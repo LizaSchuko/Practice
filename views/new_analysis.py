@@ -1,5 +1,5 @@
 
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 import streamlit as st
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -10,6 +10,9 @@ from modules.analysis_data import normalize_dataset
 from modules.pipeline import run_analysis as run_pipeline
 from modules.history import save_analysis
 from modules.projects import get_projects
+from modules.gitlab_client import GitLabError
+from modules.gitlab_loader import import_gitlab_project
+from components.gitlab_notice import render_gitlab_notice, gitlab_metric
 
 
 def render_project_selector(user):
@@ -112,9 +115,12 @@ def run_analysis(loaded, user, project_id):
     snapshot_date = st.session_state["analysis_snapshot_date"]
     snapshot_time = st.session_state["analysis_snapshot_time"]
     threshold_hours = st.session_state["analysis_threshold_hours"]
-    as_of = datetime.combine(
-        snapshot_date, snapshot_time, tzinfo=timezone.utc
-    ).isoformat()
+    metadata = loaded["data"].get("gitlab_import")
+    as_of = metadata.get("snapshot") if isinstance(metadata, dict) else None
+    if not as_of:
+        as_of = datetime.combine(
+            snapshot_date, snapshot_time, tzinfo=timezone.utc
+        ).isoformat()
 
     try:
         with st.spinner("Analyzing merge requests…"):
@@ -143,9 +149,100 @@ def load_and_analyze(filename, dataset, user, project_id):
     loaded = {"name": filename, "data": dataset}
     return run_analysis(loaded, user, project_id)
 
+def render_gitlab_source(user, project_id):
+    st.caption(
+        "Import a single GitLab.com project. Public projects may be imported "
+        "without a token with limited data; a read_api token enables more complete analysis and access to private projects. "
+        "Large imports may take several minutes."
+    )
+    st.caption("The snapshot is taken when import completes. The review threshold above still applies.")
+    if user is not None:
+        st.info("The imported dataset, including MR descriptions and comments, "
+                "will be saved in your MergeFlow project. Import only data you may store here.")
+
+    today = datetime.now(timezone.utc).date()
+    period = st.selectbox("Analysis period (UTC)", [
+        "Last 30 days", "Last 90 days", "Last 365 days",
+        "Custom period", "Entire project history",
+    ], index=1, key="gitlab_period")
+    st.caption("Includes MRs last updated during the selected period and all currently open MRs, "
+               "even if they were updated earlier. Results describe the current snapshot, not a past snapshot.")
+    start_date = end_date = None
+    if period == "Custom period":
+        left, right = st.columns(2)
+        start_date = left.date_input("From (UTC)", value=today - timedelta(days=89),
+                                     max_value=today, key="gitlab_start_date")
+        end_date = right.date_input("Through (UTC)", value=today,
+                                    max_value=today, key="gitlab_end_date")
+    elif period != "Entire project history":
+        days = {"Last 30 days": 30, "Last 90 days": 90, "Last 365 days": 365}[period]
+        start_date, end_date = today - timedelta(days=days - 1), today
+
+    # Clear all fields (including the token) on submission; never store the
+    # token in history, cache, database, or analytical results.
+    with st.form("gitlab_import_form", clear_on_submit=True):
+        reference = st.text_input(
+            "GitLab project URL or ID",
+            placeholder="https://gitlab.com/group/project"
+        )
+        token = st.text_input(
+            "Access token (optional)",
+            type="password",
+            help="Use a personal access token with read_api scope. Never use your GitLab password."
+        )
+        submitted = st.form_submit_button(
+            "Import and analyze",
+            type="primary",
+            icon=":material/download:",
+            width="stretch"
+        )
+    if not submitted:
+        return
+
+    if start_date is not None and start_date > end_date:
+        st.error("Start date must not be after end date.")
+        return
+    period_start = datetime.combine(start_date, time.min, tzinfo=timezone.utc).isoformat() if start_date else None
+    period_end = datetime.combine(end_date, time.max, tzinfo=timezone.utc).isoformat() if end_date else None
+
+    progress_bar = st.progress(0, text="Connecting to GitLab…")
+
+    def update_progress(done, total):
+        progress_bar.progress(
+            done / total if total else 1.0,
+            text=f"Reading merge requests: {done}/{total}"
+        )
+
+    try:
+        name, dataset = import_gitlab_project(reference, token, update_progress, period_start, period_end)
+        progress_bar.progress(1.0, text="Running analysis…")
+        if load_and_analyze(name, dataset, user, project_id):
+            coverage = st.session_state["current_analysis"]["result"].get("gitlab_coverage", {})
+            if coverage.get("missing_discussions") or coverage.get("missing_files"):
+                st.success("GitLab project imported with limited data.")
+            else:
+                st.success("GitLab project imported successfully.")
+    except GitLabError as error:
+        st.error(str(error))
+    except (ValueError, KeyError, TypeError):
+        st.error("GitLab returned data that could not be analyzed. Your previous analysis is unchanged.")
+    finally:
+        progress_bar.empty()
+
+
 def render_data_source(user, project_id):
     with st.container(border=True):
         st.subheader("Data source")
+        source = st.radio(
+            "Data source",
+            ["Upload JSON", "Import from GitLab"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="analysis_data_source",
+        )
+        if source == "Import from GitLab":
+            render_gitlab_source(user, project_id)
+            return
 
         uploaded_file = st.file_uploader(
             "Upload your dataset",
@@ -161,21 +258,10 @@ def render_data_source(user, project_id):
             width="stretch"
         ):
             try:
-                dataset = parse_dataset_bytes(
-                    uploaded_file.getvalue()
-                )
-
-                load_and_analyze(
-                    uploaded_file.name,
-                    dataset,
-                    user,
-                    project_id
-                )
-
+                dataset = parse_dataset_bytes(uploaded_file.getvalue())
+                load_and_analyze(uploaded_file.name, dataset, user, project_id)
             except ValueError as error:
-                st.error(
-                    f"Invalid dataset: {error}"
-                )
+                st.error(f"Invalid dataset: {error}")
 
 
 def render_dataset_overview(loaded):
@@ -215,6 +301,8 @@ def render_dataset_overview(loaded):
             else "—",
             border=True
         )
+
+        render_gitlab_notice(dataset, (st.session_state.get("current_analysis") or {}).get("result"))
 
         with st.expander("Dataset structure"):
             st.write(list(dataset.keys()))
@@ -263,10 +351,10 @@ def render_analysis_results(
                 border=True,
             )
             grid.metric("Blocked merge requests", len(active_blocked), border=True)
-            grid.metric("Active file overlaps", active_overlaps, border=True)
+            grid.metric("Active file overlaps", gitlab_metric(result, "overlap", active_overlaps), border=True)
             grid.metric(
                 "Overdue reviews",
-                result["review"]["metrics"]["overdue_review_mrs"],
+                gitlab_metric(result, "review", result["review"]["metrics"]["overdue_review_mrs"]),
                 border=True,
             )
         else:
@@ -390,6 +478,7 @@ if user is None:
 
 project_id = render_project_selector(user)
 with st.expander("Analysis settings"):
+    st.caption("Date and time apply to JSON datasets; GitLab imports use the current snapshot.")
     st.date_input(
         "Snapshot date (UTC)",
         value=datetime(2026, 5, 1).date(),
@@ -453,3 +542,4 @@ if loaded is not None:
         )
 
         st.rerun()
+

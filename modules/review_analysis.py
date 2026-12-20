@@ -65,6 +65,8 @@ def _classify(mr, cutoff, threshold, warnings):
             review is not None and (review < created or (end is not None and review > end))
         ):
             issue = ("invalid_review_date", "Review timestamp is invalid or outside the MR lifecycle")
+        elif mr.get("review_data_known") is False:
+            issue = ("review_data_unavailable", "Review comments were not available during import")
         elif review is not None:
             status = "reviewed"
         else:
@@ -176,3 +178,4 @@ def analyze_reviews(dataset: dict, threshold_hours: float, as_of: str) -> dict:
         ),
         "warnings": warnings,
     }
+

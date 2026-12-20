@@ -530,3 +530,25 @@ def test_indexed_matches_brute_force_on_small_synthetic_datasets():
 
 	for ds in datasets:
 		assert find_conflicts(ds, as_of) == _brute_force_conflicts(ds, as_of)
+
+def test_many_non_overlapping_intervals_on_same_file():
+    from datetime import datetime, timedelta, timezone
+    from modules.conflicts import find_conflicts
+    base = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    rows = [
+        dict(id=i, project_id=1, author_id=i % 5, changed_files=["same.py"],
+             created_at=(base + timedelta(days=i)).isoformat(),
+             merged_at=(base + timedelta(days=i, hours=1)).isoformat(), state="merged")
+        for i in range(1500)
+    ]
+    assert find_conflicts({"merge_requests": rows}, "2026-01-01T00:00:00Z")["metrics"]["total_conflicts"] == 0
+
+
+def test_overlap_limit_fails_instead_of_truncating(monkeypatch):
+    from modules import conflicts
+    monkeypatch.setattr(conflicts, "MAX_CONFLICT_PAIRS", 1)
+    rows = [dict(id=i, project_id=1, author_id=i, changed_files=["same.py"],
+                 created_at="2026-01-01T00:00:00Z", state="opened")
+            for i in range(3)]
+    with pytest.raises(ValueError, match="overlapping MR pairs"):
+        conflicts.find_conflicts({"merge_requests": rows}, "2026-02-01T00:00:00Z")

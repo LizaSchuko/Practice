@@ -9,6 +9,8 @@ from modules.graph_analysis import analyze_graph
 from modules.recommendations import generate_recommendations
 from modules.review_analysis import analyze_reviews
 
+GITLAB_ANALYSIS_VERSION = 2
+
 
 def run_analysis(data, as_of, threshold_hours):
     """Analyze normalized data at the given snapshot time."""
@@ -37,5 +39,19 @@ def run_analysis(data, as_of, threshold_hours):
         "review": review,
         "normalization_warnings": data.get("normalization_warnings", []),
     }
+    if isinstance(data.get("gitlab_import"), dict):
+        mrs = data["merge_requests"]
+        result["gitlab_analysis_version"] = GITLAB_ANALYSIS_VERSION
+        result["gitlab_coverage"] = {
+            "total_mrs": len(mrs),
+            "missing_reviews": sum(mr.get("review_data_known") is False for mr in mrs),
+            "missing_discussions": sum(mr.get("discussions_known") is False for mr in mrs),
+            "missing_files": sum(mr.get("files_known") is False for mr in mrs),
+            "incomplete_files": sum(mr.get("file_data_complete") is False or mr.get("files_known") is False for mr in mrs),
+            "missing_completion": sum(
+                (mr.get("state") == "closed" and not (mr.get("closed_at") or mr.get("merged_at")))
+                or (mr.get("state") == "merged" and not mr.get("merged_at")) for mr in mrs
+            ),
+        }
     result["recommendations"] = generate_recommendations(result)
     return result
