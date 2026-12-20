@@ -140,6 +140,7 @@ def run_analysis(loaded, user, project_id):
         return False
 
     current = {"result": result, "saved_id": None}
+    st.session_state.pop("risks_pending_selection", None)
     st.session_state["loaded_dataset"] = loaded
     st.session_state["current_analysis"] = current
 
@@ -328,8 +329,23 @@ def render_analysis_results(
                     st.rerun()
         st.divider()
 
+        if current.get("history_recomputed"):
+            st.info(
+                "This older report has been recalculated from its saved dataset. "
+                "Its original saved record was not changed. "
+                "If the original settings were missing, the saved date and "
+                "a 48-hour threshold were used."
+            )
+            if st.button("Run and save a new analysis", key="recompute_legacy_analysis"):
+                if run_analysis(loaded, user, project_id):
+                    st.rerun()
+
         if current["saved_id"] is not None:
-            st.success("Analysis saved successfully.")
+            st.success(
+                "Original analysis is saved."
+                if current.get("history_recomputed")
+                else "Analysis saved successfully."
+            )
 
             st.caption(
                 f"Analysis ID: {current['saved_id']}"
@@ -463,12 +479,6 @@ if loaded is not None:
             type="primary",
             icon=":material/play_arrow:"
         ):
-            run_analysis(
-                loaded,
-                user,
-                project_id
-            )
-
             if run_analysis(loaded, user, project_id):
                 st.rerun()
 

@@ -11,6 +11,38 @@ from modules.history import (
     get_saved_analysis
 )
 from modules.projects import get_projects
+from modules.analysis_data import normalize_dataset
+from modules.pipeline import run_analysis as run_pipeline
+
+
+def restore_saved_analysis(saved):
+    """Keep complete reports; reconstruct legacy summaries in memory."""
+    result = saved["result"]
+
+    if result.get("kind") == "team_analysis":
+        return {"result": result, "saved_id": saved["id"]}
+
+    old_parameters = result.get("parameters") or {}
+    as_of = old_parameters.get("as_of")
+    if as_of is None:
+        as_of = saved["created_at"].astimezone(timezone.utc).isoformat()
+
+    threshold = old_parameters.get("threshold_hours")
+    if threshold is None:
+        threshold = 48
+
+    dataset = normalize_dataset(saved["content"])
+    result = run_pipeline(
+        dataset,
+        as_of=as_of,
+        threshold_hours=threshold
+    )
+
+    return {
+        "result": result,
+        "saved_id": saved["id"],
+        "history_recomputed": True,
+    }
 
 
 user = st.session_state.get("current_user")
@@ -179,6 +211,11 @@ for record in filtered_records:
                         st.error("Analysis not found.")
 
                     else:
+                        # Recalculate legacy summaries before modifying session state.
+                        with st.spinner("Opening saved analysis…"):
+                            current = restore_saved_analysis(saved)
+
+                        st.session_state.pop("risks_pending_selection", None)
                         st.session_state[
                             "loaded_dataset"
                         ] = {
@@ -188,10 +225,7 @@ for record in filtered_records:
 
                         st.session_state[
                             "current_analysis"
-                        ] = {
-                            "result": saved["result"],
-                            "saved_id": saved["id"]
-                        }
+                        ] = current
 
                         st.session_state[
                             "active_project_id"
@@ -208,6 +242,8 @@ for record in filtered_records:
 
                 except SQLAlchemyError:
                     st.error("Unable to open analysis.")
+                except (ValueError, KeyError, TypeError) as error:
+                    st.error(f"Cannot restore the saved analysis: {error}")
 
         st.divider()
 
