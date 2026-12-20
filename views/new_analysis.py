@@ -1,26 +1,15 @@
 
-from pathlib import Path
 from datetime import datetime, time, timezone
 import streamlit as st
 from sqlalchemy.exc import SQLAlchemyError
 
 from components.layout import render_page_header
 
-from modules.data_loader import (
-    parse_dataset_bytes,
-    read_dataset_file
-)
+from modules.data_loader import parse_dataset_bytes
 from modules.analysis_data import normalize_dataset
 from modules.pipeline import run_analysis as run_pipeline
 from modules.history import save_analysis
 from modules.projects import get_projects
-
-
-SAMPLE_DATASET_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "data"
-    / "dataset.json"
-)
 
 
 def render_project_selector(user):
@@ -158,76 +147,35 @@ def render_data_source(user, project_id):
     with st.container(border=True):
         st.subheader("Data source")
 
-        source = st.segmented_control(
-            "Choose a data source",
-            [
-                "Upload JSON",
-                "Use sample dataset"
-            ],
-            default="Upload JSON",
-            label_visibility="collapsed",
-            width="stretch"
+        uploaded_file = st.file_uploader(
+            "Upload your dataset",
+            type=["json"],
+            max_upload_size=20
         )
 
-        if source == "Upload JSON":
-            uploaded_file = st.file_uploader(
-                "Upload your dataset",
-                type=["json"],
-                max_upload_size=20
-            )
+        if st.button(
+            "Analyze dataset",
+            type="primary",
+            icon=":material/play_arrow:",
+            disabled=uploaded_file is None,
+            width="stretch"
+        ):
+            try:
+                dataset = parse_dataset_bytes(
+                    uploaded_file.getvalue()
+                )
 
-            if st.button(
-                "Analyze dataset",
-                type="primary",
-                icon=":material/play_arrow:",
-                disabled=uploaded_file is None,
-                width="stretch"
-            ):
-                try:
-                    dataset = parse_dataset_bytes(
-                        uploaded_file.getvalue()
-                    )
+                load_and_analyze(
+                    uploaded_file.name,
+                    dataset,
+                    user,
+                    project_id
+                )
 
-                    load_and_analyze(
-                        uploaded_file.name,
-                        dataset,
-                        user,
-                        project_id
-                    )
-
-                except ValueError as error:
-                    st.error(
-                        f"Invalid dataset: {error}"
-                    )
-
-        elif source == "Use sample dataset":
-            st.caption(
-                "Explore MergeFlow using the "
-                "bundled GitLab dataset."
-            )
-
-            if st.button(
-                "Analyze sample dataset",
-                type="primary",
-                icon=":material/play_arrow:",
-                width="stretch"
-            ):
-                try:
-                    dataset = read_dataset_file(
-                        SAMPLE_DATASET_PATH
-                    )
-
-                    load_and_analyze(
-                        SAMPLE_DATASET_PATH.name,
-                        dataset,
-                        user,
-                        project_id
-                    )
-
-                except (OSError, ValueError) as error:
-                    st.error(
-                        f"Unable to load dataset: {error}"
-                    )
+            except ValueError as error:
+                st.error(
+                    f"Invalid dataset: {error}"
+                )
 
 
 def render_dataset_overview(loaded):
@@ -459,7 +407,6 @@ with st.expander("Analysis settings"):
         step=1,
         key="analysis_threshold_hours",
     )
-    st.caption("Use 1 May 2026 at 00:00 UTC for the sample dataset.")
 render_data_source(user, project_id)
 
 
