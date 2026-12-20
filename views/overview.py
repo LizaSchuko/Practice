@@ -2,6 +2,7 @@ import streamlit as st
 
 from components.empty_state import render_empty_state
 from components.layout import render_metrics, render_page_header
+from modules.display import status_label
 
 
 render_page_header(
@@ -59,7 +60,7 @@ panels = st.grid(2, min_column_width=320)
 with panels.cell(), st.container(border=True):
     st.subheader("Status in source file")
     status_rows = [
-        {"Status": status.capitalize(), "Merge requests": count}
+        {"Status": status_label(status), "Merge requests": count}
         for status, count in sorted(result["status_counts"].items())
     ]
     if status_rows:

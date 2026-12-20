@@ -1,5 +1,5 @@
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, delete
 
 from modules.database import get_session
 from modules.models import (
@@ -154,7 +154,8 @@ def update_project(
         session.commit()
 
 
-def delete_project(user_id, project_id):
+def delete_project(user_id, project_id, *, delete_contents=False):
+    """Delete an owned project atomically, returning the removed analysis IDs."""
     with get_session() as session:
         user = session.get(
             User,
@@ -175,17 +176,28 @@ def delete_project(user_id, project_id):
         if project is None:
             raise ValueError("Project not found.")
 
-        dataset_id = session.scalar(
-            select(Dataset.id)
-            .where(Dataset.project_id == project_id)
-            .limit(1)
+        dataset_ids = select(Dataset.id).where(
+            Dataset.project_id == project.id
         )
 
-        if dataset_id is not None:
+        has_datasets = session.scalar(dataset_ids.limit(1)) is not None
+        if has_datasets and not delete_contents:
             raise ValueError(
-                "Projects containing datasets "
-                "cannot be deleted yet."
+                "Deleting this project requires confirmation of data deletion."
+            )
+
+        deleted_analysis_ids = []
+        if delete_contents:
+            # Keep the existing foreign keys intact: delete children first.
+            deleted_analysis_ids = list(session.scalars(
+                delete(Analysis)
+                .where(Analysis.dataset_id.in_(dataset_ids))
+                .returning(Analysis.id)
+            ))
+            session.execute(
+                delete(Dataset).where(Dataset.project_id == project.id)
             )
 
         session.delete(project)
         session.commit()
+        return deleted_analysis_ids

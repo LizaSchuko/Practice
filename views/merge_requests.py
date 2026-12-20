@@ -3,6 +3,7 @@ import streamlit as st
 
 from components.layout import render_page_header
 from components.empty_state import render_empty_state
+from modules.display import status_label
 
 
 render_page_header(
@@ -48,7 +49,8 @@ with st.container(border=True):
 
     selected_states = filters.multiselect(
         "Status",
-        options=states
+        options=states,
+        format_func=status_label
     )
 
     projects = sorted({
@@ -102,7 +104,7 @@ for mr in filtered_requests:
         "ID": str(mr.get("id", "")),
         "MR": str(mr.get("iid", "")),
         "Title": str(mr.get("title") or "Untitled"),
-        "Status": str(mr.get("state") or "unknown"),
+        "Status": status_label(mr.get("state")),
         "Project": str(mr.get("project_id", ""))
     })
 
@@ -117,3 +119,4 @@ if rows:
 
 else:
     st.info("No merge requests match your filters.")
+

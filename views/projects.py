@@ -108,48 +108,60 @@ def render_project_settings(project):
             except SQLAlchemyError:
                 st.error("Unable to update project.")
 
-        if project["dataset_count"] == 0:
-            confirmed = st.checkbox(
-                "Confirm project deletion",
-                key=f"confirm_delete_{project_id}"
+        st.divider()
+        st.markdown("**Delete project**")
+        has_data = project["dataset_count"] > 0
+        if has_data:
+            st.warning(
+                f"Deleting this project permanently removes all its datasets "
+                f"({project['dataset_count']}) and saved analyses "
+                f"({project['analysis_count']}). This cannot be undone."
             )
-
-            if st.button(
-                "Delete project",
-                key=f"delete_project_{project_id}",
-                icon=":material/delete:",
-                disabled=not confirmed
-            ):
-                try:
-                    delete_project(
-                        user["id"],
-                        project_id
-                    )
-
-                    if (
-                        st.session_state.get(
-                            "active_project_id"
-                        ) == project_id
-                    ):
-                        st.session_state.pop(
-                            "active_project_id",
-                            None
-                        )
-
-                    st.session_state["project_notice"] = (
-                        "Project deleted."
-                    )
-
-                    st.rerun()
-
-                except (SQLAlchemyError, ValueError):
-                    st.error("Unable to delete project.")
-
         else:
-            st.caption(
-                "Projects containing saved datasets "
-                "cannot be deleted yet."
-            )
+            st.caption("Deleting this project cannot be undone.")
+
+        confirmed = st.checkbox(
+            "I understand and want to permanently delete this project and its data",
+            key=f"confirm_delete_{project_id}"
+        )
+
+        if st.button(
+            "Delete project",
+            key=f"delete_project_{project_id}",
+            icon=":material/delete:",
+            disabled=not confirmed
+        ):
+            try:
+                deleted_analysis_ids = delete_project(
+                    user["id"],
+                    project_id,
+                    delete_contents=has_data
+                )
+
+                # The destination for a new analysis can differ from the
+                # project of an already saved analysis. Clear only what was deleted.
+                if st.session_state.get("active_project_id") == project_id:
+                    st.session_state.pop("active_project_id", None)
+                if st.session_state.get("analysis_project_widget") == project_id:
+                    st.session_state.pop("analysis_project_widget", None)
+                if st.session_state.get("history_project_widget") == project_id:
+                    st.session_state.pop("history_project_widget", None)
+                if st.session_state.get("requested_history_project") == project_id:
+                    st.session_state.pop("requested_history_project", None)
+
+                current = st.session_state.get("current_analysis") or {}
+                if current.get("saved_id") in deleted_analysis_ids:
+                    st.session_state.pop("current_analysis", None)
+                    st.session_state.pop("loaded_dataset", None)
+                    st.session_state.pop("risks_pending_selection", None)
+
+                st.session_state["project_notice"] = "Project deleted."
+                st.rerun()
+
+            except ValueError as error:
+                st.error(str(error))
+            except SQLAlchemyError:
+                st.error("Unable to delete project. No changes were saved.")
 
 
 def render_project_card(project):
@@ -305,3 +317,4 @@ else:
     for project in filtered_projects:
         with grid.cell():
             render_project_card(project)
+

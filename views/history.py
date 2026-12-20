@@ -143,7 +143,7 @@ with st.container(border=True):
 
     search = filters.text_input(
         "Search analyses",
-        placeholder="Search by filename or project"
+        placeholder="Search by filename, project or analysis ID"
     ).strip().casefold()
 
     selected_project = filters.selectbox(
@@ -166,9 +166,8 @@ filtered_records = [
         or record["project_id"] == selected_project
     )
     and search in (
-        record["filename"]
-        + " "
-        + record["project_name"]
+        f"{record['filename']} {record['project_name']} "
+        f"#{record['id']}"
     ).casefold()
 ]
 
@@ -193,7 +192,7 @@ for record in filtered_records:
                 )
 
                 st.caption(
-                    record["project_name"]
+                    f"{record['project_name']} · Analysis #{record['id']}"
                 )
 
             if st.button(
@@ -245,18 +244,30 @@ for record in filtered_records:
                 except (ValueError, KeyError, TypeError) as error:
                     st.error(f"Cannot restore the saved analysis: {error}")
 
-        st.divider()
+        created_at = record["created_at"].astimezone(timezone.utc)
+        st.caption(f"Saved: {created_at:%d.%m.%Y · %H:%M:%S} UTC")
 
-        created_at = record[
-            "created_at"
-        ].astimezone(timezone.utc)
+        snapshot = record["snapshot"]
+        threshold = record["threshold_hours"]
+        snapshot_text = snapshot or "Not recorded"
+        threshold_text = f"{threshold} h" if threshold is not None else "Not recorded"
+        st.caption(f"Snapshot (UTC): {snapshot_text} · Threshold: {threshold_text}")
 
-        st.caption(
-            created_at.strftime(
-                "%d.%m.%Y · %H:%M UTC"
-            )
-        )
+        if record["report_kind"] != "team_analysis":
+            st.caption("Preliminary report · Open to reconstruct a full analysis.")
+
+        metrics = st.grid(5, min_column_width=130)
+        for label, field in (
+            ("Merge requests", "merge_request_count"),
+            ("Dependencies", "dependency_count"),
+            ("Blocked MRs", "blocked_count"),
+            ("Active overlaps", "overlap_count"),
+            ("Overdue reviews", "overdue_count"),
+        ):
+            value = record[field]
+            metrics.metric(label, value if value is not None else "—")
 
 
 if not filtered_records:
     st.info("No analyses match your filters.")
+

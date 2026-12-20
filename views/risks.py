@@ -2,14 +2,8 @@ import streamlit as st
 
 from components.empty_state import render_empty_state
 from components.layout import render_metrics, render_page_header
+from modules.display import HOUR_FIELDS, format_hours, risk_table_rows, status_label
 
-
-STATUS_LABELS = {
-    "active": "Active",
-    "closed_unmerged": "Blocker closed without merge",
-    "inactive": "Inactive",
-    "unknown": "Unknown",
-}
 
 TIME_BASIS_LABELS = {
     "note_timestamp": "Timestamp of a comment",
@@ -28,10 +22,6 @@ ACTOR_LABELS = {
     "ai_agent": "AI agent",
     "unknown": "Unknown actor type",
 }
-
-
-def hours(value):
-    return "Unknown" if value is None else f"{value:,.1f} h"
 
 
 def queue_risk_details(key):
@@ -62,7 +52,11 @@ def show_table(rows, fields, empty_message, key):
 
     st.caption("Click any cell in a row to see its details.")
     st.dataframe(
-        [{label: row.get(field) for field, label in fields.items()} for row in rows],
+        risk_table_rows(rows, fields),
+        column_config={
+            label: st.column_config.NumberColumn(format="%.4f")
+            for field, label in fields.items() if field in HOUR_FIELDS
+        },
         hide_index=True,
         width="stretch",
         on_select=lambda: queue_risk_details(key),
@@ -113,7 +107,7 @@ def render_blocking_details(row, dependencies, indexes, parameters):
 
     with st.container(border=True):
         st.caption(
-            f"{STATUS_LABELS.get(row.get('status'), 'Unknown')} · "
+            f"{status_label(row.get('status'))} · "
             f"{'Active at snapshot' if row.get('is_active') else 'Not active at snapshot'}"
         )
 
@@ -127,9 +121,9 @@ def render_blocking_details(row, dependencies, indexes, parameters):
         threshold = parameters["threshold_hours"]
         excess = None if duration is None else max(0, duration - threshold)
         cols = st.columns(3)
-        cols[0].metric("Duration", hours(duration))
-        cols[1].metric("Threshold", hours(threshold))
-        cols[2].metric("Above threshold", hours(excess))
+        cols[0].metric("Duration", format_hours(duration))
+        cols[1].metric("Threshold", format_hours(threshold))
+        cols[2].metric("Above threshold", format_hours(excess))
 
         st.caption(f"Started: {row.get('started_at') or 'Unknown'}")
         end = row.get("ended_at")
@@ -192,7 +186,7 @@ def render_conflict_details(row, indexes):
         files = row.get("shared_files") or []
         left, right = st.columns(2)
         left.metric("Shared files", len(files))
-        right.metric("Overlap duration", hours(row.get("overlap_hours")))
+        right.metric("Overlap duration", format_hours(row.get("overlap_hours")))
         st.caption(f"Started: {row.get('overlap_started_at') or 'Unknown'}")
         end = row.get("overlap_ended_at")
         st.caption(f"Ended: {end or ('Ongoing at snapshot' if row.get('is_active') else 'Unknown')}")
@@ -218,9 +212,9 @@ def render_review_details(row, indexes, parameters):
         threshold = parameters["threshold_hours"]
         excess = None if waiting is None else max(0, waiting - threshold)
         cols = st.columns(3)
-        cols[0].metric("Waiting for review", hours(waiting))
-        cols[1].metric("Threshold", hours(threshold))
-        cols[2].metric("Above threshold", hours(excess))
+        cols[0].metric("Waiting for review", format_hours(waiting))
+        cols[1].metric("Threshold", format_hours(threshold))
+        cols[2].metric("Above threshold", format_hours(excess))
         st.markdown("**Reason for delay**")
         st.write(
             "The MR has no recorded first review by the selected snapshot, "
@@ -337,3 +331,4 @@ with review_tab:
 
 if selection is not None:
     open_risk_details(*selection, dependencies, indexes, parameters)
+

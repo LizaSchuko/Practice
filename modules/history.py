@@ -1,5 +1,5 @@
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 
 from modules.database import get_session
 from modules.models import (
@@ -86,13 +86,31 @@ def save_analysis(
 
 def get_analysis_history(user_id, project_id=None):
     with get_session() as session:
+        # Select only the metadata needed for the history cards, not the
+        # original JSON dataset or the full saved analytical report.
+        report = Analysis.result
+        dependency_rows = report["dependencies"]["dependencies"]
+        dependency_count = case(
+            (func.jsonb_typeof(dependency_rows) == "array",
+             func.jsonb_array_length(dependency_rows)),
+            else_=None
+        ).label("dependency_count")
+
         statement = (
             select(
                 Analysis.id,
                 Analysis.created_at,
                 Dataset.filename,
                 Project.id.label("project_id"),
-                Project.name.label("project_name")
+                Project.name.label("project_name"),
+                report["kind"].label("report_kind"),
+                report["parameters"]["as_of"].label("snapshot"),
+                report["parameters"]["threshold_hours"].label("threshold_hours"),
+                report["merge_requests"].label("merge_request_count"),
+                dependency_count,
+                report["blocking"]["metrics"]["blocked_mr_count"].label("blocked_count"),
+                report["conflicts"]["metrics"]["active_conflicts"].label("overlap_count"),
+                report["review"]["metrics"]["overdue_review_mrs"].label("overdue_count")
             )
             .select_from(Analysis)
             .join(
@@ -158,3 +176,4 @@ def get_saved_analysis(user_id, analysis_id):
             return None
 
         return dict(row)
+

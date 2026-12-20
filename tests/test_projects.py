@@ -26,7 +26,8 @@ from modules.projects import (
 
 from modules.history import (
     save_analysis,
-    get_analysis_history
+    get_analysis_history,
+    get_saved_analysis
 )
 
 
@@ -264,3 +265,87 @@ def test_foreign_project_deletion(users):
             second_user,
             project_id
         )
+
+
+
+def test_confirmed_project_deletion_removes_only_its_data(users):
+    owner, other_user = users
+    project_id = create_project(owner, "Delete me")
+    keep_id = create_project(owner, "Keep me")
+    other_id = create_project(other_user, "Other user's project")
+    deleted_ids = [
+        save_analysis(owner, f"test-{i}.json", {"merge_requests": []},
+                      {"merge_requests": 0}, project_id=project_id)
+        for i in range(2)
+    ]
+    keep_analysis = save_analysis(owner, "keep.json", {"merge_requests": []},
+                                  {"merge_requests": 0}, project_id=keep_id)
+    other_analysis = save_analysis(other_user, "other.json", {"merge_requests": []},
+                                   {"merge_requests": 0}, project_id=other_id)
+
+    removed = delete_project(owner, project_id, delete_contents=True)
+    assert set(removed) == set(deleted_ids)
+    assert {project["id"] for project in get_projects(owner)} == {keep_id}
+    assert [record["id"] for record in get_analysis_history(owner)] == [keep_analysis]
+    assert get_saved_analysis(owner, keep_analysis) is not None
+    assert get_saved_analysis(other_user, other_analysis) is not None
+
+    with get_session() as session:
+        assert session.get(Project, project_id) is None
+        assert session.scalar(select(Dataset.id).where(Dataset.project_id == project_id)) is None
+        assert session.scalar(select(Analysis.id).where(Analysis.id.in_(deleted_ids))) is None
+
+
+def test_foreign_project_deletion_with_confirmation(users):
+    owner, other_user = users
+    project_id = create_project(owner, "Private")
+    analysis_id = save_analysis(owner, "private.json", {"merge_requests": []},
+                                 {"merge_requests": 0}, project_id=project_id)
+
+    with pytest.raises(ValueError):
+        delete_project(other_user, project_id, delete_contents=True)
+
+    assert get_saved_analysis(owner, analysis_id) is not None
+
+
+def test_history_metadata_is_per_analysis(users):
+    owner, other_user = users
+    project_id = create_project(owner, "History")
+    ids = []
+    for threshold, overdue in [(48, 37), (1000, 17)]:
+        result = {
+            "kind": "team_analysis",
+            "parameters": {"as_of": "2026-05-01T00:00:00Z", "threshold_hours": threshold},
+            "merge_requests": 240,
+            "dependencies": {"dependencies": [{"source": 1, "target": 2}]},
+            "blocking": {"metrics": {"blocked_mr_count": 7}},
+            "conflicts": {"metrics": {"active_conflicts": 49}},
+            "review": {"metrics": {"overdue_review_mrs": overdue}},
+        }
+        ids.append(save_analysis(owner, "dataset.json", {"merge_requests": []},
+                                 result, project_id=project_id))
+
+    records = {record["id"]: record for record in get_analysis_history(owner)}
+    assert records[ids[0]]["threshold_hours"] == 48
+    assert records[ids[1]]["threshold_hours"] == 1000
+    assert records[ids[0]]["overdue_count"] == 37
+    assert records[ids[1]]["overdue_count"] == 17
+    for record in records.values():
+        assert record["snapshot"] == "2026-05-01T00:00:00Z"
+        assert record["merge_request_count"] == 240
+        assert record["dependency_count"] == 1
+        assert record["blocked_count"] == 7
+        assert record["overlap_count"] == 49
+        assert "content" not in record and "result" not in record
+    assert get_analysis_history(other_user) == []
+
+
+def test_history_metadata_for_legacy_summary(users):
+    owner = users[0]
+    save_analysis(owner, "legacy.json", {"merge_requests": []},
+                  {"kind": "dataset_summary", "merge_requests": 0})
+    row = get_analysis_history(owner)[0]
+    assert row["merge_request_count"] == 0
+    for field in ("snapshot", "threshold_hours", "dependency_count", "blocked_count",
+                  "overlap_count", "overdue_count"):
+        assert row[field] is None
