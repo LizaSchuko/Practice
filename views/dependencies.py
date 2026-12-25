@@ -3,6 +3,7 @@ from html import escape
 
 import streamlit as st
 
+from modules.export import export_json
 from components.dependency_graph import dependency_figure, dependency_groups, graph_positions
 from components.empty_state import render_empty_state
 from components.layout import render_metrics, render_page_header
@@ -116,6 +117,14 @@ with st.container(border=True):
         ),
         file_name="mergeflow-dependencies.pdf",
         mime="application/pdf",
+        icon=":material/download:",
+        on_click="ignore",
+    )
+    st.download_button(
+        label="Download JSON",
+        data=export_json(result["dependencies"]),
+        file_name="mergeflow-dependencies.json",
+        mime="application/json",
         icon=":material/download:",
         on_click="ignore",
     )
